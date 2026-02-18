@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Voxel Foundry</title>
+    <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+    <!-- HUD -->
+    <div id="vignette"></div>
+    <div id="crosshair"></div>
+    <div id="coordinates"></div>
+    <div id="fly-indicator"></div>
+    <div id="mode-indicator"></div>
+    <div id="player-list"></div>
+
+    <!-- Health bar -->
+    <div id="health-bar">
+        <div id="health-bar-inner"></div>
+        <span id="health-text">100</span>
+    </div>
+
+    <!-- Kill counter -->
+    <div id="kill-counter">&#x1F407; 0</div>
+
+    <div id="block-selector"></div>
+    <div id="block-name"></div>
+
+    <div id="chat-container">
+        <div id="chat-messages"></div>
+        <input id="chat-input" type="text" placeholder="Appuyez sur T pour chatter..." maxlength="200">
+    </div>
+
+    <div id="bot-status"></div>
+
+    <!-- Damage vignette (flash red when hit) -->
+    <div id="damage-vignette"></div>
+
+    <!-- Death screen -->
+    <div id="death-screen">
+        <div id="death-content">
+            <h2>MORT</h2>
+            <p id="death-message"></p>
+            <p id="respawn-timer"></p>
+        </div>
+    </div>
+
+    <!-- Loading / Join screen -->
+    <div id="loading-screen">
+        <div id="loading-content">
+            <h1>Voxel Foundry</h1>
+            <p>Un jeu de construction multijoueur</p>
+            <input id="name-input" type="text" placeholder="Votre pseudo" maxlength="16" autofocus>
+
+            <button id="join-btn">Rejoindre</button>
+        </div>
+    </div>
+
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://cdn.jsdelivr.net/npm/three@0.172.0/build/three.module.js",
+            "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.172.0/examples/jsm/"
+        }
+    }
+    </script>
+    <script type="module" src="/js/main.js"></script>
+</body>
+</html>
