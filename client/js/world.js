@@ -2,7 +2,7 @@
  * Client-side chunk storage.
  */
 
-import { CHUNK_WIDTH, CHUNK_DEPTH, CHUNK_HEIGHT, BLOCK_AIR } from './constants.js';
+import { CHUNK_WIDTH, CHUNK_DEPTH, CHUNK_HEIGHT, BLOCK_AIR, META_DIAMOND_DAMAGE_SHIFT, META_DIAMOND_DAMAGE_MASK } from './constants.js';
 import { chunkKey, blockIndex } from './utils.js';
 
 const MAX_CHUNK_CACHE = 800;
@@ -147,6 +147,32 @@ class ClientWorld {
 
     hasChunk(cx, cz) {
         return this.chunks.has(chunkKey(cx, cz));
+    }
+
+    getDiamondDamage(wx, wy, wz) {
+        if (wy < 0 || wy >= CHUNK_HEIGHT) return 0;
+        const cx = Math.floor(wx / CHUNK_WIDTH);
+        const cz = Math.floor(wz / CHUNK_DEPTH);
+        const chunk = this.chunks.get(chunkKey(cx, cz));
+        if (!chunk) return 0;
+        const lx = wx - cx * CHUNK_WIDTH;
+        const lz = wz - cz * CHUNK_DEPTH;
+        if (lx < 0 || lx >= CHUNK_WIDTH || lz < 0 || lz >= CHUNK_DEPTH) return 0;
+        return (chunk.metadata[blockIndex(lx, wy, lz)] & META_DIAMOND_DAMAGE_MASK) >> META_DIAMOND_DAMAGE_SHIFT;
+    }
+
+    setDiamondDamage(wx, wy, wz, level) {
+        if (wy < 0 || wy >= CHUNK_HEIGHT) return;
+        const cx = Math.floor(wx / CHUNK_WIDTH);
+        const cz = Math.floor(wz / CHUNK_DEPTH);
+        const chunk = this.chunks.get(chunkKey(cx, cz));
+        if (!chunk) return;
+        const lx = wx - cx * CHUNK_WIDTH;
+        const lz = wz - cz * CHUNK_DEPTH;
+        if (lx >= 0 && lx < CHUNK_WIDTH && lz >= 0 && lz < CHUNK_DEPTH) {
+            const idx = blockIndex(lx, wy, lz);
+            chunk.metadata[idx] = (chunk.metadata[idx] & ~META_DIAMOND_DAMAGE_MASK) | ((level & 0x7) << META_DIAMOND_DAMAGE_SHIFT);
+        }
     }
 }
 

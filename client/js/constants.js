@@ -11,9 +11,12 @@ export const BLOCK_SAND = 5;
 export const BLOCK_WATER = 6;
 export const BLOCK_LEAVES = 7;
 export const BLOCK_COBBLESTONE = 8;
+export const BLOCK_DIAMOND = 9;
 
 // Metadata bit flags
 export const META_BLOOD = 0x10; // bit 4: blood stain
+export const META_DIAMOND_DAMAGE_SHIFT = 5;
+export const META_DIAMOND_DAMAGE_MASK = 0xE0; // bits 5-7: diamond damage level (0-5)
 
 // Colors for each block type (top, side, bottom) — vibrant Minecraft-inspired palette
 export const BLOCK_COLORS = {
@@ -25,6 +28,7 @@ export const BLOCK_COLORS = {
     [BLOCK_WATER]:       { top: 0x3B7DD8, side: 0x2E6BC0, bottom: 0x2058A0 },
     [BLOCK_LEAVES]:      { top: 0x3A9A3A, side: 0x2E8230, bottom: 0x266B26 },
     [BLOCK_COBBLESTONE]: { top: 0x7D7D7D, side: 0x6B6B6B, bottom: 0x5A5A5A },
+    [BLOCK_DIAMOND]:     { top: 0x4EEEDD, side: 0x38C8C8, bottom: 0x28A0A8 },
 };
 
 export const BLOCK_NAMES = {
@@ -36,6 +40,7 @@ export const BLOCK_NAMES = {
     [BLOCK_WATER]: "Eau",
     [BLOCK_LEAVES]: "Feuilles",
     [BLOCK_COBBLESTONE]: "Pav\u00e9",
+    [BLOCK_DIAMOND]: "Diamant",
 };
 
 // Blocks the player can select in the hotbar

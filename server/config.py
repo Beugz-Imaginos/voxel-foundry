@@ -61,14 +61,23 @@ BLOCK_SAND = 5
 BLOCK_WATER = 6
 BLOCK_LEAVES = 7
 BLOCK_COBBLESTONE = 8
+BLOCK_DIAMOND = 9
 
 BLOCK_NAMES = {
     0: "air", 1: "grass", 2: "dirt", 3: "stone",
-    4: "wood", 5: "sand", 6: "water", 7: "leaves", 8: "cobblestone"
+    4: "wood", 5: "sand", 6: "water", 7: "leaves", 8: "cobblestone",
+    9: "diamond",
 }
 
 # Metadata bit flags
 META_BLOOD = 0x10  # bit 4: blood stain on block surface
+
+# Diamond block metadata: bits 5-7 store damage hits (0-5)
+META_DIAMOND_DAMAGE_SHIFT = 5
+META_DIAMOND_DAMAGE_MASK = 0xE0
+DIAMOND_HITS_REQUIRED = 5
+DIAMOND_SPAWN_CHANCE = 0.0005
+DIAMOND_MAX_Y = 20
 
 # Server settings
 HOST = "0.0.0.0"
@@ -150,3 +159,19 @@ CREATURE_DESPAWN_RADIUS = 60   # distance to despawn
 CREATURE_MAX_PER_AREA = _env_int("MAX_RABBITS", 10)  # max creatures (configurable via .env)
 RABBIT_SPEED = 1.8
 RABBIT_HP = 10
+
+# Wolf creature
+WOLF_MAX = _env_int("MAX_WOLVES", 2)           # max wolves alive at once
+WOLF_SPAWN_RABBIT_THRESHOLD = 20               # rabbits needed to trigger wolf spawn
+WOLF_SPEED = 2.2                               # slightly faster than rabbit
+WOLF_HP = 30
+WOLF_DAMAGE = 10                               # melee damage to player
+WOLF_ATTACK_RANGE = 1.2                        # melee range
+WOLF_DETECT_RANGE = 4.0                        # player detection range
+WOLF_RABBIT_HUNT_RANGE = 20.0                  # rabbit detection range
+WOLF_EAT_DURATION = 5.0                        # seconds spent eating killed prey
+WOLF_ATTACK_COOLDOWN = 1.5                     # seconds between melee attacks
+
+# === Bot Voice (edge-tts) ===
+BOT_VOICE_ENABLED = _env_bool("BOT_VOICE_ENABLED", False)
+BOT_VOICE_NAME = _env("BOT_VOICE_NAME", "fr-FR-DeniseNeural")

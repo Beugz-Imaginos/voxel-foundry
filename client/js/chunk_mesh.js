@@ -7,7 +7,7 @@
 import * as THREE from 'three';
 import {
     CHUNK_WIDTH, CHUNK_DEPTH, CHUNK_HEIGHT,
-    BLOCK_AIR, BLOCK_WATER, BLOCK_GRASS, BLOCK_COLORS,
+    BLOCK_AIR, BLOCK_WATER, BLOCK_GRASS, BLOCK_DIAMOND, BLOCK_COLORS,
 } from './constants.js';
 import { clientWorld } from './world.js';
 import { chunkKey, blockIndex } from './utils.js';
@@ -274,6 +274,12 @@ export function buildChunkMesh(cx, cz) {
                     // Blood stain: tint block surface dark red
                     const isBloody = clientWorld.hasBloodStain(wx, y, wz);
 
+                    // Diamond crack level: 0 = pristine, 1-5 = progressive damage
+                    let diamondCrack = 0;
+                    if (blockType === BLOCK_DIAMOND) {
+                        diamondCrack = clientWorld.getDiamondDamage(wx, y, wz);
+                    }
+
                     // UV origin for this block face (only computed if textures on)
                     // Use position hash to select texture variant (0 or 1)
                     let uvBase;
@@ -301,10 +307,18 @@ export function buildChunkMesh(cx, cz) {
 
                         if (texturesEnabled) {
                             // For water: encode source flag in red channel (0.5=source, 1.0=flowing)
-                            const cr = isWater ? (waterIsSource ? 0.5 : 1.0) : aoFactor;
+                            let cr = isWater ? (waterIsSource ? 0.5 : 1.0) : aoFactor;
                             // Green channel: 0.1 = blood stain, aoFactor = normal
-                            const cg = (!isWater && isBloody) ? 0.1 : aoFactor;
-                            target.colors.push(cr, cg, aoFactor);
+                            let cg = (!isWater && isBloody) ? 0.1 : aoFactor;
+                            let cb = aoFactor;
+                            // Diamond crack: darken progressively
+                            if (diamondCrack > 0) {
+                                const crackDarken = 1.0 - diamondCrack * 0.15;
+                                cr *= crackDarken;
+                                cg *= crackDarken;
+                                cb *= crackDarken;
+                            }
+                            target.colors.push(cr, cg, cb);
                             target.uvs.push(
                                 uvBase.u + UV_OFFSETS[ci][0],
                                 uvBase.v + UV_OFFSETS[ci][1]
@@ -317,6 +331,13 @@ export function buildChunkMesh(cx, cz) {
                                 fr = fr * 0.65 + 0.28 * 0.35;
                                 fg = fg * 0.65 + 0.06 * 0.35;
                                 fb = fb * 0.65 + 0.04 * 0.35;
+                            }
+                            // Diamond crack: darken progressively
+                            if (diamondCrack > 0) {
+                                const crackDarken = 1.0 - diamondCrack * 0.15;
+                                fr *= crackDarken;
+                                fg *= crackDarken;
+                                fb *= crackDarken;
                             }
                             if (isWater) {
                                 const cr = waterIsSource ? 0.5 : 1.0;

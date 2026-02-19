@@ -1,4 +1,4 @@
-"""Creature system: rabbits with simple AI, physics, spawn/despawn."""
+"""Creature system: rabbits and wolves with AI, physics, spawn/despawn."""
 
 import math
 import random
@@ -9,6 +9,11 @@ from server.config import (
     CHUNK_HEIGHT, BLOCK_AIR, BLOCK_WATER, BLOCK_GRASS,
     CREATURE_SPAWN_RADIUS, CREATURE_DESPAWN_RADIUS,
     CREATURE_MAX_PER_AREA, RABBIT_SPEED, RABBIT_HP,
+    WOLF_MAX, WOLF_SPAWN_RABBIT_THRESHOLD,
+    WOLF_SPEED, WOLF_HP, WOLF_DAMAGE,
+    WOLF_ATTACK_RANGE, WOLF_DETECT_RANGE, WOLF_RABBIT_HUNT_RANGE,
+    WOLF_EAT_DURATION, WOLF_ATTACK_COOLDOWN,
+    PLAYER_MAX_HP, PLAYER_RESPAWN_TIME,
 )
 
 logger = logging.getLogger("creature")
@@ -32,16 +37,24 @@ class Creature:
         self.x, self.y, self.z = float(x), float(y), float(z)
         self.vx, self.vy, self.vz = 0.0, 0.0, 0.0
         self.yaw = random.random() * math.pi * 2
-        self.hp = RABBIT_HP
+
+        # Type-specific stats
+        if creature_type == "wolf":
+            self.hp = WOLF_HP
+            self.speed = WOLF_SPEED
+        else:
+            self.hp = RABBIT_HP
+            self.speed = RABBIT_SPEED
+
         self.alive = True
-        self.state = "idle"  # idle, walking, jumping, fleeing
+        self.state = "idle"  # idle, walking, jumping, fleeing, hunting, eating, aggressive
         self.state_timer = random.uniform(1.0, 3.0)
         self.grounded = False
         self.water_timer = 0.0  # time spent in water (drowns after 5s)
         self.in_water = False
         self.drowned = False     # dead in water, floating corpse
         self.drowned_timer = 0.0 # time since drowned (despawn after 20s)
-        self.color_variant = random.choice(RABBIT_COLOR_VARIANTS)
+        self.color_variant = random.choice(RABBIT_COLOR_VARIANTS) if creature_type == "rabbit" else 0
         # Bot command override
         self.command = None          # None | "move_to" | "follow" | "encircle" | "scatter"
         self.command_target = None   # (x,y,z) or player_id depending on command
@@ -50,6 +63,11 @@ class Creature:
         # Squeeze-through-legs mechanic
         self.squeeze_cooldown = 0.0
         self.squeeze_target_id = None
+        # Wolf-specific state
+        self.hunt_target_id = None      # creature id being hunted
+        self.attack_target_id = None    # player id being attacked
+        self.eat_timer = 0.0            # eating countdown
+        self.attack_cooldown = 0.0      # melee attack cooldown
 
     def to_dict(self):
         d = {
@@ -64,6 +82,8 @@ class Creature:
         }
         if self.drowned:
             d["drowned"] = True
+        if self.type == "wolf" and self.state == "eating":
+            d["state"] = "eating"
         return d
 
 
@@ -87,6 +107,7 @@ class CreatureManager:
         if self.spawn_timer >= 2.0:
             self.spawn_timer = 0.0
             await self._try_spawn(players)
+            await self._try_spawn_wolf()
             await self._despawn_distant(players)
 
         updates = []
@@ -99,6 +120,9 @@ class CreatureManager:
             if c.drowned:
                 # Drowned: only float, no AI
                 self._update_drowned(c, dt)
+            elif c.type == "wolf":
+                await self._update_wolf_ai(c, dt)
+                self._update_physics(c, dt)
             else:
                 self._update_ai(c, dt)
                 self._update_physics(c, dt)
@@ -114,10 +138,12 @@ class CreatureManager:
                 })
             else:
                 # Killed: particle explosion
+                killer_id = getattr(c, '_killed_by', None)
                 await self.network.broadcast({
                     "type": "creature_death",
                     "id": c.id,
                     "x": c.x, "y": c.y, "z": c.z,
+                    "killer_id": killer_id,
                 })
             self.creatures.pop(c.id, None)
 
@@ -263,37 +289,40 @@ class CreatureManager:
     # ---- Drowned floating ----
 
     def _update_drowned(self, c, dt):
-        """Drowned creature: float at water surface, despawn after 20s."""
+        """Drowned/killed creature: lie on ground or float at water surface, despawn after 20s."""
         c.drowned_timer += dt
         if c.drowned_timer >= 20.0:
             c.alive = False
             return
 
-        # No movement, just float at water surface
+        # No movement
         c.vx = 0.0
         c.vz = 0.0
         c.vy = 0.0
 
         fx = int(math.floor(c.x))
         fz = int(math.floor(c.z))
+        block_at = self.world.get_block(fx, int(math.floor(c.y)), fz)
 
-        # Find water surface: scan down to find water, then up to find top
-        scan_y = int(math.floor(c.y))
-        # Go down if above water
-        while scan_y > 0 and self.world.get_block(fx, scan_y, fz) != BLOCK_WATER:
-            scan_y -= 1
-        # Go up to find topmost water block
-        while self.world.get_block(fx, scan_y + 1, fz) == BLOCK_WATER:
-            scan_y += 1
-        # Float at actual water surface using water level from metadata
-        meta = self.world.get_metadata(fx, scan_y, fz)
-        level = meta & 0x07  # bits 0-2 = water level (0-7)
-        if level == 0:
-            level = 7  # fallback for source blocks
-        target_y = float(scan_y) + (level / 8.0) - 0.1
-
-        # Smooth lerp to surface
-        c.y += (target_y - c.y) * min(1.0, 4.0 * dt)
+        if block_at == BLOCK_WATER:
+            # In water: float at surface
+            scan_y = int(math.floor(c.y))
+            while scan_y > 0 and self.world.get_block(fx, scan_y, fz) != BLOCK_WATER:
+                scan_y -= 1
+            while self.world.get_block(fx, scan_y + 1, fz) == BLOCK_WATER:
+                scan_y += 1
+            meta = self.world.get_metadata(fx, scan_y, fz)
+            level = meta & 0x07
+            if level == 0:
+                level = 7
+            target_y = float(scan_y) + (level / 8.0) - 0.1
+            c.y += (target_y - c.y) * min(1.0, 4.0 * dt)
+        else:
+            # On land (killed by wolf): stay on ground, apply gravity
+            ground_y = int(math.floor(c.y))
+            block_below = self.world.get_block(fx, ground_y - 1, fz)
+            if block_below == BLOCK_AIR or block_below == BLOCK_WATER:
+                c.y -= 4.0 * dt  # simple gravity
 
     # ---- AI ----
 
@@ -315,6 +344,42 @@ class CreatureManager:
                 return
 
         players = self.network.players
+
+        # Check for nearby wolves -> flee (higher priority than player flee)
+        wolf_flee_range = 12.0
+        wolf_flee_dx, wolf_flee_dz = 0.0, 0.0
+        for other in self.creatures.values():
+            if other.type != "wolf" or not other.alive or other.drowned:
+                continue
+            wdx = c.x - other.x
+            wdz = c.z - other.z
+            wdist_sq = wdx * wdx + wdz * wdz
+            if wdist_sq < wolf_flee_range * wolf_flee_range and wdist_sq > 0.01:
+                wdist = math.sqrt(wdist_sq)
+                # Accumulate flee vectors (flee from all nearby wolves)
+                wolf_flee_dx += wdx / wdist
+                wolf_flee_dz += wdz / wdist
+
+        if wolf_flee_dx != 0 or wolf_flee_dz != 0:
+            # Normalize
+            norm = math.sqrt(wolf_flee_dx * wolf_flee_dx + wolf_flee_dz * wolf_flee_dz)
+            if norm > 0.01:
+                wolf_flee_dx /= norm
+                wolf_flee_dz /= norm
+            c.state = "fleeing"
+            flee_speed = RABBIT_SPEED * 2.5
+            c.yaw = math.atan2(-wolf_flee_dx, -wolf_flee_dz)
+            c.vx = wolf_flee_dx * flee_speed
+            c.vz = wolf_flee_dz * flee_speed
+            # Jump over obstacles
+            if c.grounded:
+                feet_y = int(math.floor(c.y))
+                ahead_x = int(math.floor(c.x + wolf_flee_dx * 0.7))
+                ahead_z = int(math.floor(c.z + wolf_flee_dz * 0.7))
+                block_ahead = self.world.get_block(ahead_x, feet_y, ahead_z)
+                if block_ahead != BLOCK_AIR and block_ahead != BLOCK_WATER:
+                    c.vy = 8.5
+            return
 
         # Check for nearby players -> flee
         flee_range = 8.0
@@ -608,6 +673,182 @@ class CreatureManager:
         if c.y < 1:
             c.y = 1.0
             c.vy = 0
+
+    # ---- Wolf AI ----
+
+    async def _update_wolf_ai(self, c, dt):
+        """Wolf state machine: hunting rabbits, eating, attacking nearby players, roaming."""
+        c.attack_cooldown = max(0, c.attack_cooldown - dt)
+        players = self.network.players
+
+        # Priority 1: Check for nearby players -> aggressive
+        nearest_player = None
+        nearest_player_dist = WOLF_DETECT_RANGE
+        for p in players.values():
+            if getattr(p, 'is_bot', False) or getattr(p, 'is_dead', False):
+                continue
+            dx = c.x - p.x
+            dz = c.z - p.z
+            dist = math.sqrt(dx * dx + dz * dz)
+            if dist < nearest_player_dist:
+                nearest_player_dist = dist
+                nearest_player = p
+
+        if nearest_player and c.state != "eating":
+            c.state = "aggressive"
+            c.attack_target_id = nearest_player.id
+            dx = nearest_player.x - c.x
+            dz = nearest_player.z - c.z
+            dist = math.sqrt(dx * dx + dz * dz)
+            if dist > 0.1:
+                c.yaw = math.atan2(-dx, -dz)
+                c.vx = (dx / dist) * WOLF_SPEED * 1.2
+                c.vz = (dz / dist) * WOLF_SPEED * 1.2
+            # Melee attack if in range
+            if dist < WOLF_ATTACK_RANGE and c.attack_cooldown <= 0:
+                c.attack_cooldown = WOLF_ATTACK_COOLDOWN
+                await self._wolf_melee_player(c, nearest_player)
+            # Jump over obstacles
+            if c.grounded:
+                feet_y = int(math.floor(c.y))
+                ahead_x = int(math.floor(c.x + (dx / dist) * 0.7)) if dist > 0.1 else int(math.floor(c.x))
+                ahead_z = int(math.floor(c.z + (dz / dist) * 0.7)) if dist > 0.1 else int(math.floor(c.z))
+                block_ahead = self.world.get_block(ahead_x, feet_y, ahead_z)
+                if block_ahead != BLOCK_AIR and block_ahead != BLOCK_WATER:
+                    c.vy = 8.5
+            return
+
+        # If eating, count down the timer
+        if c.state == "eating":
+            c.eat_timer -= dt
+            c.vx *= 0.5
+            c.vz *= 0.5
+            if c.eat_timer <= 0:
+                c.state = "idle"
+                c.state_timer = random.uniform(0.5, 2.0)
+            return
+
+        # Priority 2: Hunt rabbits
+        nearest_rabbit = None
+        nearest_rabbit_dist = WOLF_RABBIT_HUNT_RANGE
+        for other in self.creatures.values():
+            if other.type != "rabbit" or not other.alive or other.drowned:
+                continue
+            dx = other.x - c.x
+            dz = other.z - c.z
+            dist = math.sqrt(dx * dx + dz * dz)
+            if dist < nearest_rabbit_dist:
+                nearest_rabbit_dist = dist
+                nearest_rabbit = other
+
+        if nearest_rabbit:
+            c.state = "hunting"
+            c.hunt_target_id = nearest_rabbit.id
+            dx = nearest_rabbit.x - c.x
+            dz = nearest_rabbit.z - c.z
+            dist = math.sqrt(dx * dx + dz * dz)
+            if dist > 0.1:
+                c.yaw = math.atan2(-dx, -dz)
+                c.vx = (dx / dist) * WOLF_SPEED
+                c.vz = (dz / dist) * WOLF_SPEED
+            # Kill rabbit if close enough — leave corpse lying on ground
+            if dist < 1.5:
+                nearest_rabbit.hp = 0
+                nearest_rabbit.drowned = True  # reuse drowned visual (rolls on side)
+                nearest_rabbit.drowned_timer = 0.0
+                nearest_rabbit.vx = 0
+                nearest_rabbit.vz = 0
+                nearest_rabbit.vy = 0
+                nearest_rabbit._killed_by = f"wolf_{c.id}"
+                c.state = "eating"
+                c.eat_timer = WOLF_EAT_DURATION
+                c.vx = 0
+                c.vz = 0
+            # Jump over obstacles
+            if c.grounded and dist > 0.1:
+                feet_y = int(math.floor(c.y))
+                ahead_x = int(math.floor(c.x + (dx / dist) * 0.7))
+                ahead_z = int(math.floor(c.z + (dz / dist) * 0.7))
+                block_ahead = self.world.get_block(ahead_x, feet_y, ahead_z)
+                if block_ahead != BLOCK_AIR and block_ahead != BLOCK_WATER:
+                    c.vy = 8.5
+            return
+
+        # No targets: roam constantly (wolves never idle for long)
+        c.state_timer -= dt
+        if c.state_timer <= 0:
+            c.state = "walking"
+            c.yaw = random.random() * math.pi * 2
+            c.state_timer = random.uniform(3.0, 8.0)
+
+        if c.state == "walking" and c.grounded:
+            c.vx = -math.sin(c.yaw) * WOLF_SPEED * 0.6
+            c.vz = -math.cos(c.yaw) * WOLF_SPEED * 0.6
+        else:
+            c.vx *= 0.9
+            c.vz *= 0.9
+
+    async def _wolf_melee_player(self, wolf, player):
+        """Wolf deals melee damage to a player."""
+        player.hp = max(0, player.hp - WOLF_DAMAGE)
+        await self.network.broadcast({
+            "type": "player_hp",
+            "id": player.id,
+            "hp": player.hp,
+            "max_hp": player.max_hp,
+        })
+        if player.hp <= 0:
+            player.is_dead = True
+            player.respawn_timer = PLAYER_RESPAWN_TIME
+            await self.network.broadcast({
+                "type": "player_death",
+                "id": player.id,
+                "name": player.name,
+                "killer": "Loup",
+            })
+            logger.info(f"{player.name} killed by wolf")
+
+    # ---- Wolf Spawning ----
+
+    async def _try_spawn_wolf(self):
+        """Spawn wolf automatically when >= WOLF_SPAWN_RABBIT_THRESHOLD rabbits alive."""
+        rabbit_count = sum(1 for c in self.creatures.values()
+                          if c.type == "rabbit" and c.alive and not c.drowned)
+        wolf_count = sum(1 for c in self.creatures.values()
+                         if c.type == "wolf" and c.alive and not c.drowned)
+
+        if rabbit_count < WOLF_SPAWN_RABBIT_THRESHOLD:
+            return
+        if wolf_count >= WOLF_MAX:
+            return
+
+        # Find average position of rabbits to spawn wolf nearby
+        rx_sum, rz_sum, n = 0.0, 0.0, 0
+        for c in self.creatures.values():
+            if c.type == "rabbit" and c.alive and not c.drowned:
+                rx_sum += c.x
+                rz_sum += c.z
+                n += 1
+        if n == 0:
+            return
+
+        avg_x = rx_sum / n
+        avg_z = rz_sum / n
+        # Offset randomly 10-20 blocks from average rabbit position
+        angle = random.random() * math.pi * 2
+        dist = random.uniform(10, 20)
+        sx = int(avg_x + math.cos(angle) * dist)
+        sz = int(avg_z + math.sin(angle) * dist)
+        sy = self.world.find_spawn_y(sx, sz)
+
+        wolf = Creature(sx, sy, sz, creature_type="wolf")
+        self.creatures[wolf.id] = wolf
+        logger.info(f"Spawned wolf {wolf.id} at ({sx}, {sy}, {sz}) — {rabbit_count} rabbits alive")
+
+        await self.network.broadcast({
+            "type": "creature_spawn",
+            **wolf.to_dict(),
+        })
 
     # ---- Spawning ----
 

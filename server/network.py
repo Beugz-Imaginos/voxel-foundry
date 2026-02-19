@@ -8,9 +8,10 @@ from aiohttp import web
 
 from server.config import (
     CHUNK_WIDTH, CHUNK_DEPTH, VIEW_RADIUS, MAX_PLAYERS,
-    BLOCK_AIR, BLOCK_WATER, SHOOT_COOLDOWN,
+    BLOCK_AIR, BLOCK_WATER, BLOCK_DIAMOND, SHOOT_COOLDOWN,
     DAY_NIGHT_CYCLE, TEXTURES_ENABLED,
     PORTAL_MAX_DISTANCE,
+    DIAMOND_HITS_REQUIRED, META_DIAMOND_DAMAGE_SHIFT, META_DIAMOND_DAMAGE_MASK,
 )
 from server.player import Player
 from server.world import World
@@ -23,6 +24,7 @@ projectile_manager = None  # ProjectileManager instance, set by main.py
 water_simulator = None  # WaterSimulator instance, set by main.py
 creature_manager = None  # CreatureManager instance, set by main.py
 portal_manager = None    # PortalManager instance, set by main.py
+diamond_counts = {}  # player_id -> int (collected diamonds)
 _last_shoot_time = {}  # player_id -> monotonic timestamp
 
 
@@ -78,6 +80,10 @@ async def handle_join(player):
     players[player.id] = player
 
     # Send welcome (include hp info and feature flags)
+    bot_kills = 0
+    if bot_companion is not None:
+        bot_kills = getattr(bot_companion, 'rabbit_kills', 0)
+    diamond_counts.setdefault(player.id, 0)
     await send_to(player, {
         "type": "welcome",
         "id": player.id,
@@ -89,6 +95,8 @@ async def handle_join(player):
         "day_night_cycle": DAY_NIGHT_CYCLE,
         "world_time": world.world_time,
         "textures_enabled": TEXTURES_ENABLED,
+        "bot_kill_count": bot_kills,
+        "diamond_count": diamond_counts[player.id],
     })
 
     # Send existing player list
@@ -209,6 +217,29 @@ async def handle_block_break(player, data):
     current = world.get_block(x, y, z)
     if current == BLOCK_AIR or y == 0:  # can't break air or bedrock
         return
+
+    # Diamond requires multiple hits
+    if current == BLOCK_DIAMOND:
+        meta = world.get_metadata(x, y, z)
+        damage = ((meta & META_DIAMOND_DAMAGE_MASK) >> META_DIAMOND_DAMAGE_SHIFT) + 1
+        if damage < DIAMOND_HITS_REQUIRED:
+            # Store damage in metadata bits 5-7
+            meta = (meta & ~META_DIAMOND_DAMAGE_MASK) | ((damage & 0x7) << META_DIAMOND_DAMAGE_SHIFT)
+            world.set_metadata(x, y, z, meta)
+            await broadcast({
+                "type": "block_damage",
+                "x": x, "y": y, "z": z,
+                "damage": damage,
+                "max_damage": DIAMOND_HITS_REQUIRED,
+            })
+            return
+        # Diamond destroyed — award to player
+        diamond_counts.setdefault(player.id, 0)
+        diamond_counts[player.id] += 1
+        await send_to(player, {
+            "type": "diamond_collected",
+            "count": diamond_counts[player.id],
+        })
 
     world.set_block(x, y, z, BLOCK_AIR)
     world.set_metadata(x, y, z, 0)

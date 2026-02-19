@@ -71,6 +71,8 @@ export class SkyManager {
         this.currentTime = 0.5;
         this.lerpSpeed = 3.0;
         this.nightFactor = 0; // 0 = full day, 1 = full night
+
+
     }
 
     setEnabled(enabled) {
@@ -82,7 +84,9 @@ export class SkyManager {
     }
 
     update(dt) {
-        if (!this.enabled) return;
+        if (!this.enabled) {
+            return;
+        }
 
         // Smooth interpolation toward server time (handles wrap-around)
         let diff = this.targetTime - this.currentTime;
@@ -138,5 +142,7 @@ export class SkyManager {
 
         // Ambient (stronger at night for base visibility)
         this.ambientLight.intensity = lerp(low.ambI, high.ambI, alpha);
+
+
     }
 }

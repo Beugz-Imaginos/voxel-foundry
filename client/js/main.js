@@ -87,6 +87,68 @@ let myHp = 100;
 let myMaxHp = 100;
 let isDead = false;
 let rabbitKills = 0;
+let botVoiceEnabled = localStorage.getItem('botVoiceEnabled') !== 'false'; // default on
+
+// Voice toggle button setup
+{
+    const voiceBtn = document.getElementById('voice-toggle');
+    if (voiceBtn) {
+        voiceBtn.style.display = 'block';
+        voiceBtn.textContent = botVoiceEnabled ? '\u{1F50A}' : '\u{1F507}';
+        if (!botVoiceEnabled) voiceBtn.classList.add('muted');
+        voiceBtn.addEventListener('click', () => {
+            botVoiceEnabled = !botVoiceEnabled;
+            localStorage.setItem('botVoiceEnabled', botVoiceEnabled);
+            voiceBtn.textContent = botVoiceEnabled ? '\u{1F50A}' : '\u{1F507}';
+            voiceBtn.classList.toggle('muted', !botVoiceEnabled);
+        });
+    }
+}
+
+// ---- Bot kill counter ----
+function updateBotKillCounter(count) {
+    const el = document.getElementById('bot-kill-counter');
+    if (el) {
+        el.textContent = `\u{1F43A}\u{1F407} ${count}`;
+        el.style.display = 'block';
+        el.classList.remove('bump');
+        void el.offsetWidth;
+        el.classList.add('bump');
+        setTimeout(() => el.classList.remove('bump'), 200);
+    }
+}
+
+// ---- Diamond counter ----
+let myDiamondCount = 0;
+function updateDiamondCounter(count) {
+    myDiamondCount = count;
+    const el = document.getElementById('diamond-counter');
+    if (el) {
+        el.textContent = `\u{1F48E} ${count}`;
+        el.style.display = 'block';
+        el.classList.remove('bump');
+        void el.offsetWidth;
+        el.classList.add('bump');
+        setTimeout(() => el.classList.remove('bump'), 200);
+    }
+}
+
+// ---- Bot voice playback ----
+function playBotVoice(base64Mp3) {
+    try {
+        const binary = atob(base64Mp3);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        const blob = new Blob([bytes], { type: 'audio/mpeg' });
+        const url = URL.createObjectURL(blob);
+        const audioEl = new Audio(url);
+        audioEl.volume = 0.7;
+        audioEl.play().catch(() => {});
+        audioEl.onended = () => URL.revokeObjectURL(url);
+    } catch (e) {
+        console.warn('Bot voice playback failed:', e);
+    }
+}
 
 // ---- Screen shake ----
 
@@ -275,6 +337,16 @@ function startGame(playerName) {
         if (msg.textures_enabled) {
             enableTextures();
         }
+
+        // Bot kill counter
+        if (msg.bot_kill_count !== undefined) {
+            updateBotKillCounter(msg.bot_kill_count);
+        }
+
+        // Diamond counter
+        if (msg.diamond_count !== undefined) {
+            updateDiamondCounter(msg.diamond_count);
+        }
     });
 
     network.on('time_update', (msg) => {
@@ -448,7 +520,7 @@ function startGame(playerName) {
             if (!creatureManager.creatures.has(c.id)) {
                 creatureManager.addCreature(c.id, c.type, c.x, c.y, c.z, c.yaw, c.color_variant);
             } else {
-                creatureManager.updateCreature(c.id, c.x, c.y, c.z, c.yaw, c.drowned);
+                creatureManager.updateCreature(c.id, c.x, c.y, c.z, c.yaw, c.drowned, c.state);
             }
         }
     });
@@ -482,6 +554,33 @@ function startGame(playerName) {
 
     network.on('error', (msg) => {
         alert(msg.message);
+    });
+
+    // ---- Bot kill counter handler ----
+    network.on('bot_kill_count', (msg) => {
+        updateBotKillCounter(msg.count);
+    });
+
+    // ---- Diamond handlers ----
+    network.on('diamond_collected', (msg) => {
+        updateDiamondCounter(msg.count);
+    });
+
+    network.on('block_damage', (msg) => {
+        // Update metadata locally for progressive damage visual, then rebuild chunk
+        clientWorld.setDiamondDamage(msg.x, msg.y, msg.z, msg.damage);
+        const { cx, cz } = worldToChunk(msg.x, msg.z);
+        rebuildChunkMesh(cx, cz);
+        // Spawn small cyan particles at the hit position
+        particles.spawnBreak(msg.x + 0.5, msg.y + 0.5, msg.z + 0.5, 0x44EEFF);
+        audio.blockBreak();
+    });
+
+    // ---- Bot voice handler ----
+    network.on('bot_voice', (msg) => {
+        if (msg.audio && botVoiceEnabled) {
+            playBotVoice(msg.audio);
+        }
     });
 
     // ---- Portal handlers ----

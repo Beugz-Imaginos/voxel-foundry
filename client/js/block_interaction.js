@@ -3,7 +3,7 @@
  */
 
 import * as THREE from 'three';
-import { REACH_DISTANCE, BLOCK_AIR, BLOCK_WATER, PLACEABLE_BLOCKS, PLAYER_HEIGHT, PLAYER_WIDTH } from './constants.js';
+import { REACH_DISTANCE, BLOCK_AIR, BLOCK_WATER, BLOCK_DIAMOND, PLACEABLE_BLOCKS, PLAYER_HEIGHT, PLAYER_WIDTH } from './constants.js';
 import { clientWorld } from './world.js';
 import { network } from './network.js';
 

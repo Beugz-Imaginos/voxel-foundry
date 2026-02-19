@@ -5,8 +5,9 @@ import uuid
 import logging
 from server.config import (
     PROJECTILE_SPEED, PROJECTILE_DAMAGE, PROJECTILE_LIFETIME,
-    PROJECTILE_BLOCK_DAMAGE, BLOCK_AIR, BLOCK_WATER,
+    PROJECTILE_BLOCK_DAMAGE, BLOCK_AIR, BLOCK_WATER, BLOCK_DIAMOND,
     PLAYER_MAX_HP, PLAYER_RESPAWN_TIME, META_BLOOD,
+    DIAMOND_HITS_REQUIRED, META_DIAMOND_DAMAGE_SHIFT, META_DIAMOND_DAMAGE_MASK,
 )
 
 logger = logging.getLogger("projectile")
@@ -124,6 +125,7 @@ class ProjectileManager:
                         # Charged shots destroy blocks in a spherical radius
                         blast = 1 + int(proj.charge * 4)  # 1 normal, up to 5
                         destroyed = []
+                        diamond_damaged = []
                         for bx2 in range(bx - blast, bx + blast + 1):
                             for by2 in range(max(1, by - blast), by + blast + 1):
                                 for bz2 in range(bz - blast, bz + blast + 1):
@@ -135,9 +137,33 @@ class ProjectileManager:
                                         continue
                                     b = self.world.get_block(bx2, by2, bz2)
                                     if b != BLOCK_AIR and b != BLOCK_WATER:
-                                        self.world.set_block(bx2, by2, bz2, BLOCK_AIR)
-                                        self.world.set_metadata(bx2, by2, bz2, 0)
-                                        destroyed.append({"x": bx2, "y": by2, "z": bz2})
+                                        if b == BLOCK_DIAMOND:
+                                            # Diamond: apply damage (charged=2, normal=1)
+                                            hits = 2 if proj.charge > 0.3 else 1
+                                            meta = self.world.get_metadata(bx2, by2, bz2)
+                                            dmg = ((meta & META_DIAMOND_DAMAGE_MASK) >> META_DIAMOND_DAMAGE_SHIFT) + hits
+                                            if dmg >= DIAMOND_HITS_REQUIRED:
+                                                self.world.set_block(bx2, by2, bz2, BLOCK_AIR)
+                                                self.world.set_metadata(bx2, by2, bz2, 0)
+                                                destroyed.append({"x": bx2, "y": by2, "z": bz2})
+                                                # Award diamond to shooter
+                                                dc = self.network.diamond_counts
+                                                dc.setdefault(proj.owner_id, 0)
+                                                dc[proj.owner_id] = dc.get(proj.owner_id, 0) + 1
+                                                owner = self.network.players.get(proj.owner_id)
+                                                if owner and hasattr(owner, 'ws') and owner.ws:
+                                                    await self.network.send_to(owner, {
+                                                        "type": "diamond_collected",
+                                                        "count": dc[proj.owner_id],
+                                                    })
+                                            else:
+                                                meta = (meta & ~META_DIAMOND_DAMAGE_MASK) | ((dmg & 0x7) << META_DIAMOND_DAMAGE_SHIFT)
+                                                self.world.set_metadata(bx2, by2, bz2, meta)
+                                                diamond_damaged.append({"x": bx2, "y": by2, "z": bz2, "damage": dmg})
+                                        else:
+                                            self.world.set_block(bx2, by2, bz2, BLOCK_AIR)
+                                            self.world.set_metadata(bx2, by2, bz2, 0)
+                                            destroyed.append({"x": bx2, "y": by2, "z": bz2})
                         # Batch broadcast all destroyed blocks at once
                         if destroyed:
                             await self.network.broadcast({
@@ -149,6 +175,14 @@ class ProjectileManager:
                             if self.network.water_simulator:
                                 for d in destroyed:
                                     self.network.water_simulator.mark_dirty(d["x"], d["y"], d["z"])
+                        # Broadcast diamond damage
+                        for dd in diamond_damaged:
+                            await self.network.broadcast({
+                                "type": "block_damage",
+                                "x": dd["x"], "y": dd["y"], "z": dd["z"],
+                                "damage": dd["damage"],
+                                "max_damage": DIAMOND_HITS_REQUIRED,
+                            })
 
                     await self.network.broadcast({
                         "type": "projectile_hit",
@@ -234,6 +268,16 @@ class ProjectileManager:
                                         "x": creature.x, "y": creature.y, "z": creature.z,
                                         "killer_id": proj.owner_id,
                                     })
+                                    # Track bot rabbit kills
+                                    from server.config import BOT_ID
+                                    if proj.owner_id == BOT_ID and creature.type == "rabbit":
+                                        bot = getattr(self.network, 'bot_companion', None)
+                                        if bot:
+                                            bot.rabbit_kills += 1
+                                            await self.network.broadcast({
+                                                "type": "bot_kill_count",
+                                                "count": bot.rabbit_kills,
+                                            })
 
                             # Destroy blocks in blast radius FIRST
                             if PROJECTILE_BLOCK_DAMAGE and blast > 0:
@@ -241,6 +285,7 @@ class ProjectileManager:
                                 cy = int(math.floor(proj.y))
                                 cz = int(math.floor(proj.z))
                                 destroyed = []
+                                diamond_damaged = []
                                 for bx2 in range(cx - blast, cx + blast + 1):
                                     for by2 in range(max(1, cy - blast), cy + blast + 1):
                                         for bz2 in range(cz - blast, cz + blast + 1):
@@ -251,9 +296,31 @@ class ProjectileManager:
                                                 continue
                                             b = self.world.get_block(bx2, by2, bz2)
                                             if b != BLOCK_AIR and b != BLOCK_WATER:
-                                                self.world.set_block(bx2, by2, bz2, BLOCK_AIR)
-                                                self.world.set_metadata(bx2, by2, bz2, 0)
-                                                destroyed.append({"x": bx2, "y": by2, "z": bz2})
+                                                if b == BLOCK_DIAMOND:
+                                                    hits = 2 if proj.charge > 0.3 else 1
+                                                    meta = self.world.get_metadata(bx2, by2, bz2)
+                                                    dmg = ((meta & META_DIAMOND_DAMAGE_MASK) >> META_DIAMOND_DAMAGE_SHIFT) + hits
+                                                    if dmg >= DIAMOND_HITS_REQUIRED:
+                                                        self.world.set_block(bx2, by2, bz2, BLOCK_AIR)
+                                                        self.world.set_metadata(bx2, by2, bz2, 0)
+                                                        destroyed.append({"x": bx2, "y": by2, "z": bz2})
+                                                        dc = self.network.diamond_counts
+                                                        dc.setdefault(proj.owner_id, 0)
+                                                        dc[proj.owner_id] = dc.get(proj.owner_id, 0) + 1
+                                                        owner = self.network.players.get(proj.owner_id)
+                                                        if owner and hasattr(owner, 'ws') and owner.ws:
+                                                            await self.network.send_to(owner, {
+                                                                "type": "diamond_collected",
+                                                                "count": dc[proj.owner_id],
+                                                            })
+                                                    else:
+                                                        meta = (meta & ~META_DIAMOND_DAMAGE_MASK) | ((dmg & 0x7) << META_DIAMOND_DAMAGE_SHIFT)
+                                                        self.world.set_metadata(bx2, by2, bz2, meta)
+                                                        diamond_damaged.append({"x": bx2, "y": by2, "z": bz2, "damage": dmg})
+                                                else:
+                                                    self.world.set_block(bx2, by2, bz2, BLOCK_AIR)
+                                                    self.world.set_metadata(bx2, by2, bz2, 0)
+                                                    destroyed.append({"x": bx2, "y": by2, "z": bz2})
                                 if destroyed:
                                     await self.network.broadcast({
                                         "type": "block_updates_batch",
@@ -264,6 +331,13 @@ class ProjectileManager:
                                     if self.network.water_simulator:
                                         for d in destroyed:
                                             self.network.water_simulator.mark_dirty(d["x"], d["y"], d["z"])
+                                for dd in diamond_damaged:
+                                    await self.network.broadcast({
+                                        "type": "block_damage",
+                                        "x": dd["x"], "y": dd["y"], "z": dd["z"],
+                                        "damage": dd["damage"],
+                                        "max_damage": DIAMOND_HITS_REQUIRED,
+                                    })
 
                             # THEN splatter blood on remaining blocks around crater
                             for creature in hit_creatures:

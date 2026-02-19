@@ -5,7 +5,8 @@ from server.config import (
     SEA_LEVEL, TERRAIN_BASE, TERRAIN_AMPLITUDE,
     BLOCK_AIR, BLOCK_GRASS, BLOCK_DIRT, BLOCK_STONE,
     BLOCK_WOOD, BLOCK_SAND, BLOCK_WATER, BLOCK_LEAVES,
-    BLOCK_COBBLESTONE,
+    BLOCK_COBBLESTONE, BLOCK_DIAMOND,
+    DIAMOND_SPAWN_CHANCE, DIAMOND_MAX_Y,
 )
 from server.noise import OpenSimplex
 
@@ -34,6 +35,8 @@ class TerrainGenerator:
         self.island_noise2 = OpenSimplex(seed + 9)
         # Stalactite/stalagmite noise
         self.stalac_noise = OpenSimplex(seed + 10)
+        # Diamond ore noise (3D)
+        self.diamond_noise = OpenSimplex(seed + 11)
 
     def generate_chunk(self, chunk):
         """Fill a chunk with biome-driven procedural terrain, caves, and floating islands."""
@@ -90,6 +93,9 @@ class TerrainGenerator:
 
         # Cave pass: carve tunnels and caverns
         self._carve_caves(chunk, height_map)
+
+        # Diamond ore pass: rare veins in deep stone
+        self._place_diamond_ore(chunk)
 
         # Floating islands pass
         self._generate_floating_islands(chunk)
@@ -228,6 +234,20 @@ class TerrainGenerator:
 
         # Stalactites & stalagmites
         self._place_stalactites_stalagmites(chunk, height_map)
+
+    def _place_diamond_ore(self, chunk):
+        """Place rare diamond ore blocks in deep stone (y < DIAMOND_MAX_Y)."""
+        for x in range(CHUNK_WIDTH):
+            for z in range(CHUNK_DEPTH):
+                wx = chunk.cx * CHUNK_WIDTH + x
+                wz = chunk.cz * CHUNK_DEPTH + z
+                for y in range(1, min(DIAMOND_MAX_Y + 1, CHUNK_HEIGHT)):
+                    if chunk.get_block(x, y, z) != BLOCK_STONE:
+                        continue
+                    # 3D noise check for diamond vein clustering
+                    dv = self.diamond_noise.noise3(wx * 0.08, y * 0.08, wz * 0.08)
+                    if dv > (1.0 - DIAMOND_SPAWN_CHANCE * 100):
+                        chunk.set_block(x, y, z, BLOCK_DIAMOND)
 
     def _place_stalactites_stalagmites(self, chunk, height_map):
         """Place stalactites (ceiling) and stalagmites (floor) in cave voids."""

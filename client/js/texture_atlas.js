@@ -389,6 +389,39 @@ function drawCobblestone(img, ox, oy, rng) {
     }
 }
 
+function drawDiamond(img, ox, oy, rng, brightness = 0) {
+    // Base: deep cyan stone matrix
+    for (let py = 0; py < 16; py++) {
+        for (let px2 = 0; px2 < 16; px2++) {
+            const v = (rng() - 0.5) * 10;
+            px(img, ox + px2, oy + py, cl(50 + v + brightness), cl(90 + v + brightness), cl(95 + v + brightness));
+        }
+    }
+    // Diamond crystals: bright cyan/teal facets scattered
+    const crystals = [
+        [3, 2, 4, 4], [10, 1, 4, 5], [1, 8, 5, 3], [7, 7, 3, 4],
+        [12, 9, 3, 5], [5, 12, 4, 3], [10, 13, 4, 2],
+    ];
+    const cyans = [
+        [80, 220, 220], [60, 200, 210], [100, 240, 230], [70, 210, 200],
+        [90, 230, 225], [65, 205, 215], [85, 225, 220],
+    ];
+    for (let ci = 0; ci < crystals.length; ci++) {
+        const [sx, sy, sw, sh] = crystals[ci];
+        const [cr, cg, cb] = cyans[ci];
+        for (let dy = 0; dy < sh; dy++) {
+            for (let dx = 0; dx < sw; dx++) {
+                const v = (rng() - 0.5) * 15;
+                px(img, ox + sx + dx, oy + sy + dy, cl(cr + v + brightness), cl(cg + v + brightness), cl(cb + v + brightness));
+            }
+        }
+        // Sparkle highlight on top-left of crystal
+        const hv = (rng() - 0.5) * 5;
+        px(img, ox + sx, oy + sy, cl(200 + hv), cl(255 + hv), cl(255 + hv));
+        if (sw > 1) px(img, ox + sx + 1, oy + sy, cl(160 + hv), cl(245 + hv), cl(245 + hv));
+    }
+}
+
 // ---- Main generator ----
 
 export function createTextureAtlas() {
@@ -467,6 +500,13 @@ export function createTextureAtlas() {
     drawCobblestone(img, TILE * 2, TILE * 8, rng);
     drawCobblestone(img, TILE * 3, TILE * 8, rng2); // variant
     drawCobblestone(img, TILE * 4, TILE * 8, rng2);
+
+    // Block 9: Diamond
+    drawDiamond(img, 0, TILE * 9, rng, 10);
+    drawDiamond(img, TILE, TILE * 9, rng, 0);
+    drawDiamond(img, TILE * 2, TILE * 9, rng, -10);
+    drawDiamond(img, TILE * 3, TILE * 9, rng2, 5);  // variant
+    drawDiamond(img, TILE * 4, TILE * 9, rng2, -5);
 
     ctx.putImageData(img, 0, 0);
 

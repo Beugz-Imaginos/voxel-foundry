@@ -10,6 +10,7 @@ from server.config import (
     BOT_TICK_RATE, BOT_THINK_INTERVAL, BOT_CHAT_RESPONSE_DELAY,
     BOT_FOLLOW_DISTANCE, BOT_MAX_FOLLOW_DISTANCE, BOT_MIN_DISTANCE,
     BOT_BUILD_INTERVAL, BLOCK_AIR, BLOCK_NAMES,
+    BOT_VOICE_ENABLED, BOT_VOICE_NAME,
 )
 from server.player import Player
 from server.bot_brain import BotBrain
@@ -21,6 +22,7 @@ from server.bot_actions import (
     ShootAction, CommandCreaturesAction,
 )
 from server.bot_building import BuildPlanner
+from server.bot_voice import synthesize_speech
 
 logger = logging.getLogger("bot")
 
@@ -68,6 +70,8 @@ class BotCompanion:
         # Autonomous wandering
         self._wander_timer = 0.0
         self._wander_interval = random.uniform(8.0, 20.0)  # seconds between wanders
+        # Kill tracking
+        self.rabbit_kills = 0
 
     async def configure(self, model=None):
         """Reconfigure bot model."""
@@ -106,7 +110,7 @@ class BotCompanion:
         logger.info(f"Bot '{BOT_NAME}' spawned at ({spawn_x}, {spawn_y}, {spawn_z})")
 
         # Announce arrival
-        await self._broadcast_chat("Salut tout le monde ! Je suis la pour vous aider a construire !")
+        await self._broadcast_chat("Salut tout le monde ! Je suis la pour vous aider a construire !", with_voice=True)
 
     async def stop(self):
         """Remove the bot from the game."""
@@ -182,13 +186,13 @@ class BotCompanion:
         self.memory.register_player(player_id, player_name)
         self.memory.add_event(f"{player_name} a rejoint la partie")
         await asyncio.sleep(1.0)
-        await self._broadcast_chat(f"Bienvenue {player_name} ! Content de te voir !")
+        await self._broadcast_chat(f"Bienvenue {player_name} ! Content de te voir !", with_voice=True)
 
     async def on_player_leave(self, player_name, player_id):
         """Called when a real player leaves."""
         self.memory.unregister_player(player_id)
         self.memory.add_event(f"{player_name} a quitte la partie")
-        await self._broadcast_chat(f"Au revoir {player_name} !")
+        await self._broadcast_chat(f"Au revoir {player_name} !", with_voice=True)
 
     # ---- Tick Loop (4 Hz) ----
 
@@ -207,6 +211,7 @@ class BotCompanion:
 
                 await self._process_pending_chats()
                 await self._process_action_queue()
+                await self._auto_defend_wolves()
                 await self._process_shooting()
                 await self._process_building(tick_interval)
                 await self._process_movement(tick_interval)
@@ -239,7 +244,15 @@ class BotCompanion:
         )
 
         self._last_build_player = player_name
-        for action in actions:
+
+        # Combine all chat actions into a single message
+        chat_messages = [a.message for a in actions if isinstance(a, ChatAction)]
+        non_chat_actions = [a for a in actions if not isinstance(a, ChatAction)]
+        if chat_messages:
+            combined = " ".join(chat_messages)
+            non_chat_actions.insert(0, ChatAction(combined))
+
+        for action in non_chat_actions:
             try:
                 self.action_queue.put_nowait(action)
             except asyncio.QueueFull:
@@ -256,7 +269,6 @@ class BotCompanion:
         if isinstance(action, ChatAction):
             await self._broadcast_chat(action.message)
             self.memory.add_chat("bot", action.message)
-            await self._broadcast_status("chat", action.message)
 
         elif isinstance(action, MoveToAction):
             self._move_target = (action.x, action.y, action.z)
@@ -324,13 +336,14 @@ class BotCompanion:
             if success:
                 desc = self.builder.plan_description
                 self.memory.current_task = f"Construction: {desc}"
-                await self._broadcast_chat(f"Je commence a construire {desc} !")
+                await self._broadcast_chat(f"Je commence a construire {desc} !", with_voice=False)
                 await self._broadcast_status("build", f"Construction: {desc}")
             else:
                 logger.warning(f"Build failed: unknown structure '{action.structure_name}'")
                 await self._broadcast_chat(
                     f"Je ne connais pas '{action.structure_name}'. "
-                    f"Je sais construire: maison, tour, mur, pont, arbre, fontaine, pilier !"
+                    f"Je sais construire: maison, tour, mur, pont, arbre, fontaine, pilier !",
+                    with_voice=False,
                 )
 
         elif isinstance(action, WaitAction):
@@ -377,8 +390,33 @@ class BotCompanion:
                 "command", f"Commande '{action.command}' envoyee a {count} creatures"
             )
 
+    async def _auto_defend_wolves(self):
+        """Auto-target nearest aggressive wolf (attacking a player) if no current shoot target."""
+        if self._shoot_target is not None:
+            return  # already shooting at something
+        cm = getattr(self.network, 'creature_manager', None)
+        if not cm:
+            return
+        best_wolf = None
+        best_dist = 30.0  # auto-engage range for wolves
+        for c in cm.creatures.values():
+            if c.type != "wolf" or not c.alive or c.drowned:
+                continue
+            # Only engage wolves that are actively aggressive toward players
+            if c.state != "aggressive":
+                continue
+            dx = c.x - self.player.x
+            dz = c.z - self.player.z
+            dist = math.sqrt(dx * dx + dz * dz)
+            if dist < best_dist:
+                best_dist = dist
+                best_wolf = c
+        if best_wolf:
+            self._shoot_target = ("creature", best_wolf.id, 0.0)
+            self._shoot_count = 0
+
     def _find_nearest_creature(self):
-        """Find the nearest alive creature to the bot."""
+        """Find the nearest alive rabbit (not wolf) to the bot."""
         cm = getattr(self.network, 'creature_manager', None)
         if not cm:
             return None
@@ -387,6 +425,8 @@ class BotCompanion:
         for c in cm.creatures.values():
             if not c.alive or c.drowned:
                 continue
+            if c.type == "wolf":
+                continue  # wolves are handled by _auto_defend_wolves
             dx = c.x - self.player.x
             dz = c.z - self.player.z
             dist = math.sqrt(dx * dx + dz * dz)
@@ -504,7 +544,7 @@ class BotCompanion:
             desc = self.builder.plan_description
             self.memory.record_build(desc)
             self.memory.current_task = None
-            await self._broadcast_chat(f"J'ai fini de construire {desc} !")
+            await self._broadcast_chat(f"J'ai fini de construire {desc} !", with_voice=False)
             return
 
         x, y, z, block_type = block
@@ -633,13 +673,29 @@ class BotCompanion:
             "pitch": self.player.pitch,
         }, exclude=self.player.id)
 
-    async def _broadcast_chat(self, message):
+    async def _broadcast_chat(self, message, with_voice=True):
         await self.network.broadcast({
             "type": "chat_message",
             "name": self.player.name,
             "message": message,
         })
         logger.info(f"[bot chat] {message}")
+
+        # Generate and broadcast TTS voice if enabled and requested
+        if with_voice and BOT_VOICE_ENABLED:
+            asyncio.create_task(self._send_voice(message))
+
+    async def _send_voice(self, message):
+        """Generate TTS audio and broadcast it to all clients."""
+        try:
+            audio_b64 = await synthesize_speech(message, BOT_VOICE_NAME)
+            if audio_b64:
+                await self.network.broadcast({
+                    "type": "bot_voice",
+                    "audio": audio_b64,
+                })
+        except Exception as e:
+            logger.error(f"Voice broadcast failed: {e}")
 
     async def _broadcast_status(self, action_type, description):
         """Broadcast bot action status to all clients for display."""
@@ -680,7 +736,13 @@ class BotCompanion:
                     nearby_players=nearby_players,
                 )
 
-                for action in actions:
+                # Combine all chat actions into a single message
+                chat_msgs = [a.message for a in actions if isinstance(a, ChatAction)]
+                non_chat = [a for a in actions if not isinstance(a, ChatAction)]
+                if chat_msgs:
+                    non_chat.insert(0, ChatAction(" ".join(chat_msgs)))
+
+                for action in non_chat:
                     try:
                         self.action_queue.put_nowait(action)
                     except asyncio.QueueFull:
@@ -715,7 +777,7 @@ class BotCompanion:
         if cm is None:
             return ""
 
-        perception_radius = 40.0
+        perception_radius = 80.0
         nearby = []
         for c in cm.creatures.values():
             if not c.alive or c.drowned:
@@ -732,8 +794,9 @@ class BotCompanion:
         nearby.sort(key=lambda t: t[1])
         descriptions = []
         for c, dist in nearby[:10]:
+            label = "loup" if c.type == "wolf" else "lapin"
             descriptions.append(
-                f"lapin(id={c.id}, pos=({c.x:.0f},{c.y:.0f},{c.z:.0f}), "
+                f"{label}(id={c.id}, pos=({c.x:.0f},{c.y:.0f},{c.z:.0f}), "
                 f"dist={dist:.0f}m, etat={c.state}, hp={c.hp})"
             )
         return "Creatures proches:\n  " + "\n  ".join(descriptions)
