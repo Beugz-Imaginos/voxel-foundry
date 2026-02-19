@@ -9,7 +9,7 @@ from aiohttp import web
 from server.config import (
     CHUNK_WIDTH, CHUNK_DEPTH, VIEW_RADIUS, MAX_PLAYERS,
     BLOCK_AIR, BLOCK_WATER, BLOCK_DIAMOND, SHOOT_COOLDOWN,
-    DAY_NIGHT_CYCLE, TEXTURES_ENABLED, BOT_NAME,
+    DAY_NIGHT_CYCLE, TEXTURES_ENABLED, BOT_NAME, MIC_ENABLED,
     PORTAL_MAX_DISTANCE,
     DIAMOND_HITS_REQUIRED, META_DIAMOND_DAMAGE_SHIFT, META_DIAMOND_DAMAGE_MASK,
 )
@@ -98,6 +98,7 @@ async def handle_join(player):
         "bot_kill_count": bot_kills,
         "diamond_count": diamond_counts[player.id],
         "bot_name": BOT_NAME,
+        "mic_enabled": MIC_ENABLED,
     })
 
     # Send existing player list

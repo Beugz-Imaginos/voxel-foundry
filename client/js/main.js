@@ -258,20 +258,18 @@ function startGame(playerName) {
 
     buildBlockSelector();
 
-    // ---- Voice recognition (mic) setup ----
+    // ---- Voice recognition (mic) setup (conditional on server config) ----
+    let micEnabled = false;
     {
         const micBtn = document.getElementById('mic-toggle');
         if (micBtn) {
-            micBtn.style.display = 'block';
+            // Hidden by default, shown only when server sends mic_enabled=true
+            micBtn.style.display = 'none';
             voiceRecognition.init(micBtn);
-            // Restore previous state
-            if (localStorage.getItem('micEnabled') === 'true') {
-                voiceRecognition.start();
-                micBtn.classList.add('active');
-            }
             micBtn.addEventListener('click', () => {
                 voiceRecognition.toggle();
                 micBtn.classList.toggle('active', voiceRecognition.enabled);
+                localStorage.setItem('micEnabled', voiceRecognition.enabled);
             });
         }
     }
@@ -370,6 +368,19 @@ function startGame(playerName) {
         // Voice recognition: set bot name for wake-word detection
         if (msg.bot_name) {
             voiceRecognition.setBotName(msg.bot_name);
+        }
+
+        // Show mic button only if server has mic enabled
+        if (msg.mic_enabled) {
+            const micBtn = document.getElementById('mic-toggle');
+            if (micBtn) {
+                micBtn.style.display = 'block';
+                // Restore previous state
+                if (localStorage.getItem('micEnabled') === 'true') {
+                    voiceRecognition.start();
+                    micBtn.classList.add('active');
+                }
+            }
         }
     });
 

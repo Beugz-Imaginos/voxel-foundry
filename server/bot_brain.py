@@ -71,6 +71,7 @@ TIR:
 
 REGLES IMPORTANTES:
 - JSON valide uniquement, rien d'autre
+- N'utilise JAMAIS d'emoji dans tes messages (pas de smiley, symboles, emoticones)
 - UN SEUL message chat par reponse (max 150 car), naturel, comme un vrai joueur humain
 - Quand un joueur te pose une question ou te parle, fais des VRAIES reponses reflechies
 - Fais entre 2 et 8 actions par reponse
@@ -213,10 +214,15 @@ class BotBrain:
             f"Environnement: {nearby_blocks}\n"
             f"{players_section}{creatures_section}"
             f"{context}\n\n"
-            f"Ca fait un moment que tu n'as rien dit. "
-            f"Dis quelque chose de naturel: un commentaire sur le paysage, "
-            f"une question a un joueur, une observation sur les creatures, une blague, "
-            f"ou propose une activite. Un seul message suffit."
+            f"Ca fait un moment que tu n'as rien fait d'interessant. "
+            f"Choisis UNE activite parmi celles-ci et fais-la:\n"
+            f"- Construire quelque chose de creatif (creative_build) a un endroit interessant\n"
+            f"- Defier un joueur en combat (shoot sur un joueur)\n"
+            f"- Chasser des lapins s'il y en a (shoot sur creature)\n"
+            f"- Commander des creatures pour faire quelque chose d'amusant\n"
+            f"- Explorer un endroit eloigne (move_to loin)\n"
+            f"- Commenter le paysage ou raconter une anecdote a un joueur\n"
+            f"Sois spontane et imprevisible. Inclus TOUJOURS au moins une action concrete (pas juste du chat)."
         )
         return await self._query_llm(user_prompt)
 

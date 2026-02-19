@@ -1,5 +1,6 @@
 """Projectile system: server-side projectile simulation with block/player collision."""
 
+import asyncio
 import math
 import uuid
 import logging
@@ -210,6 +211,14 @@ class ProjectileManager:
 
                         damage = int(PROJECTILE_DAMAGE * (1 + proj.charge * 2))
                         player.hp = max(0, player.hp - damage)
+
+                        # Notify bot when hit by a projectile
+                        if getattr(player, 'is_bot', False):
+                            bot = getattr(self.network, 'bot_companion', None)
+                            if bot:
+                                shooter = players.get(proj.owner_id)
+                                shooter_name = shooter.name if shooter else "???"
+                                asyncio.create_task(bot.on_hit(shooter_name))
 
                         await self.network.broadcast({
                             "type": "projectile_hit",

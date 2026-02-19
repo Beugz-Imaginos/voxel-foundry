@@ -291,6 +291,7 @@ class BuildPlanner:
         self.active_plan = None
         self.plan_index = 0
         self.plan_description = ""
+        self.origin = (0, 0, 0)
 
     def start_build(self, structure_name, origin_x, origin_y, origin_z):
         """Start building a structure. Returns True if valid."""
@@ -306,6 +307,7 @@ class BuildPlanner:
             for dx, dy, dz, block_type in blueprint["blocks"]
         ]
         self.plan_index = 0
+        self.origin = (origin_x, origin_y, origin_z)
         logger.info(f"Build started: '{structure_name}' -> '{canonical}' ({len(self.active_plan)} blocks)")
         return True
 
@@ -327,6 +329,7 @@ class BuildPlanner:
             for dx, dy, dz, block_type in blocks
         ]
         self.plan_index = 0
+        self.origin = (origin_x, origin_y, origin_z)
         logger.info(f"Creative build started: '{description}' ({len(self.active_plan)} blocks)")
         return True
 

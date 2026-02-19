@@ -34,8 +34,13 @@ class BotMemory:
     def unregister_player(self, player_id):
         self.known_players.pop(player_id, None)
 
-    def record_build(self, description):
-        self.buildings_built.append(description)
+    def record_build(self, description, x=None, y=None, z=None):
+        entry = {"description": description}
+        if x is not None:
+            entry["x"] = int(x)
+            entry["y"] = int(y)
+            entry["z"] = int(z)
+        self.buildings_built.append(entry)
 
     def get_context_string(self):
         """Build a context string for the LLM prompt."""
@@ -61,6 +66,16 @@ class BotMemory:
             lines.append(f"Tache actuelle: {self.current_task}")
 
         if self.buildings_built:
-            lines.append(f"Constructions realisees: {', '.join(self.buildings_built[-5:])}")
+            build_strs = []
+            for b in self.buildings_built[-5:]:
+                if isinstance(b, dict):
+                    desc = b["description"]
+                    if "x" in b:
+                        build_strs.append(f"{desc} a ({b['x']},{b['y']},{b['z']})")
+                    else:
+                        build_strs.append(desc)
+                else:
+                    build_strs.append(str(b))
+            lines.append(f"Constructions realisees: {', '.join(build_strs)}")
 
         return "\n".join(lines)

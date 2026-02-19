@@ -233,6 +233,9 @@ class BotCompanion:
     async def _process_pending_chats(self):
         if not self._pending_chat:
             return
+        # Don't process chats while actively building (prevents build interruption)
+        if self.builder.is_building():
+            return
 
         player_name, message = self._pending_chat.pop(0)
         await asyncio.sleep(BOT_CHAT_RESPONSE_DELAY)
@@ -314,6 +317,9 @@ class BotCompanion:
                 await self._broadcast_status("break", f"Casse un bloc a ({action.x}, {action.y}, {action.z})")
 
         elif isinstance(action, BuildStructureAction):
+            if self.builder.is_building():
+                logger.info("Skipping build action: already building")
+                return
             # Fix Y: anchor build to actual ground level
             bx, bz = int(action.x), int(action.z)
             if bx == 0 and bz == 0:
@@ -350,7 +356,10 @@ class BotCompanion:
                 )
 
         elif isinstance(action, CreativeBuildAction):
-            # Phase 1: resolve build position (same logic as BuildStructureAction)
+            if self.builder.is_building():
+                logger.info("Skipping creative build action: already building")
+                return
+            # Resolve build position (same logic as BuildStructureAction)
             bx, bz = int(action.x), int(action.z)
             if bx == 0 and bz == 0:
                 target = None
@@ -373,29 +382,10 @@ class BotCompanion:
             )
             await self._broadcast_status("think", f"Imagination: {action.description}")
 
-            # Phase 2: call LLM to generate the block list
-            blocks = await self.brain.generate_creative_blocks(action.description)
-
-            if blocks is None:
-                await self._broadcast_chat(
-                    "Hmm, je n'arrive pas a imaginer ca... Je vais construire autre chose une prochaine fois !",
-                    with_voice=False,
-                )
-                return
-
-            success = self.builder.start_creative_build(blocks, bx, by, bz, action.description)
-            if success:
-                self.memory.current_task = f"Construction creative: {action.description}"
-                await self._broadcast_chat(
-                    f"C'est parti ! Je construis {action.description} ({len(blocks)} blocs) !",
-                    with_voice=False,
-                )
-                await self._broadcast_status("build", f"Construction creative: {action.description}")
-            else:
-                await self._broadcast_chat(
-                    "Oups, ma construction ne tient pas debout... Tant pis !",
-                    with_voice=False,
-                )
+            # Launch LLM call as background task (non-blocking)
+            asyncio.create_task(
+                self._creative_build_background(action.description, bx, by, bz)
+            )
 
         elif isinstance(action, WaitAction):
             self._wait_until = time.monotonic() + action.duration
@@ -440,6 +430,51 @@ class BotCompanion:
             await self._broadcast_status(
                 "command", f"Commande '{action.command}' envoyee a {count} creatures"
             )
+
+    async def _creative_build_background(self, description, bx, by, bz):
+        """Generate creative blocks via LLM in background, then start the build."""
+        try:
+            blocks = await self.brain.generate_creative_blocks(description)
+            if not blocks:
+                await self._broadcast_chat(
+                    f"Hmm, je n'arrive pas a imaginer {description}... Desolee !",
+                    with_voice=False,
+                )
+                return
+
+            # Check bot is still alive before starting
+            if getattr(self.player, 'is_dead', False):
+                return
+
+            # Check not already building something else
+            if self.builder.is_building():
+                return
+
+            success = self.builder.start_creative_build(blocks, bx, by, bz, description)
+            if success:
+                self.memory.current_task = f"Construction creative: {description}"
+                await self._broadcast_chat(
+                    f"C'est parti ! Je construis {description} ({len(blocks)} blocs) !",
+                    with_voice=False,
+                )
+                await self._broadcast_status("build", f"Construction: {description}")
+            else:
+                await self._broadcast_chat(
+                    f"La generation de {description} a echoue...",
+                    with_voice=False,
+                )
+        except Exception as e:
+            logger.error(f"Creative build background error: {e}", exc_info=True)
+            await self._broadcast_chat(
+                f"Erreur lors de l'imagination de {description}...",
+                with_voice=False,
+            )
+
+    async def on_hit(self, attacker_name):
+        """Auto-riposte quand le bot est touche par un projectile."""
+        self._shoot_target = ("player", attacker_name, 0.0)
+        self._shoot_count = 0
+        await self._broadcast_chat(f"Aie ! {attacker_name}, tu vas le regretter !", with_voice=False)
 
     async def _auto_defend_wolves(self):
         """Auto-target nearest aggressive wolf (attacking a player) if no current shoot target."""
@@ -593,7 +628,8 @@ class BotCompanion:
         block = self.builder.next_block()
         if block is None:
             desc = self.builder.plan_description
-            self.memory.record_build(desc)
+            ox, oy, oz = self.builder.origin
+            self.memory.record_build(desc, ox, oy, oz)
             self.memory.current_task = None
             await self._broadcast_chat(f"J'ai fini de construire {desc} !", with_voice=False)
             return

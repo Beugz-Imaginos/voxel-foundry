@@ -118,7 +118,7 @@ BOT_MAX_FOLLOW_DISTANCE = 60.0  # safety teleport if too far
 BOT_MIN_DISTANCE = 2.0        # minimum distance from players
 
 # Building
-BOT_BUILD_INTERVAL = 0.2      # seconds between placing blocks
+BOT_BUILD_INTERVAL = 0.05     # seconds between placing blocks (20 blocks/sec)
 
 # Memory
 BOT_MEMORY_MAX_MESSAGES = 50
@@ -166,7 +166,7 @@ WOLF_SPAWN_RABBIT_THRESHOLD = 20               # rabbits needed to trigger wolf 
 WOLF_SPEED = 2.2                               # slightly faster than rabbit
 WOLF_HP = 30
 WOLF_DAMAGE = 10                               # melee damage to player
-WOLF_ATTACK_RANGE = 1.2                        # melee range
+WOLF_ATTACK_RANGE = 0.8                        # melee range
 WOLF_DETECT_RANGE = 4.0                        # player detection range
 WOLF_RABBIT_HUNT_RANGE = 20.0                  # rabbit detection range
 WOLF_EAT_DURATION = 5.0                        # seconds spent eating killed prey
@@ -175,3 +175,6 @@ WOLF_ATTACK_COOLDOWN = 1.5                     # seconds between melee attacks
 # === Bot Voice (edge-tts) ===
 BOT_VOICE_ENABLED = _env_bool("BOT_VOICE_ENABLED", False)
 BOT_VOICE_NAME = _env("BOT_VOICE_NAME", "fr-FR-DeniseNeural")
+
+# === Microphone / Voice Recognition ===
+MIC_ENABLED = _env_bool("MIC_ENABLED", False)
