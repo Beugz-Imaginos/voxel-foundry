@@ -11,7 +11,7 @@ from server.config import (
 from server.bot_actions import (
     ChatAction, MoveToAction, MoveToPlayerAction,
     PlaceBlockAction, BreakBlockAction, BuildStructureAction, WaitAction,
-    ShootAction, CommandCreaturesAction,
+    ShootAction, CommandCreaturesAction, CreativeBuildAction,
 )
 
 logger = logging.getLogger("bot.brain")
@@ -43,7 +43,11 @@ Reponds UNIQUEMENT en JSON valide:
 }
 
 Structures disponibles (utilise EXACTEMENT ces noms): maison, tour, mur, pont, arbre, fontaine, pilier
-Quand un joueur demande de construire, utilise TOUJOURS une action "build" avec le nom exact de la structure.
+Pour une structure de la liste, utilise: {"type": "build", "structure": "nom", "x": 0, "y": 0, "z": 0}
+Pour une construction ORIGINALE (pas dans la liste), utilise:
+{"type": "creative_build", "description": "description courte de ce que tu veux construire", "x": 0, "y": 0, "z": 0}
+Exemples de constructions creatives: un phare, un champignon geant, une arche, un bateau, une statue, un igloo, un cactus geant...
+Utilise creative_build quand un joueur demande quelque chose qui n'est PAS dans la liste, ou quand tu veux construire quelque chose d'original.
 Utilise les coordonnees (0, 0, 0) pour construire la ou le joueur regarde.
 
 CREATURES:
@@ -76,6 +80,43 @@ REGLES IMPORTANTES:
 - En mode autonome, ne construis pas tout le temps, prefere explorer et discuter
 - Varie tes activites: explorer, discuter, observer, construire, commenter
 - Tu peux t'eloigner des joueurs pour explorer puis revenir
+"""
+
+
+_CREATIVE_BUILD_PROMPT = """Tu es un architecte expert en construction voxel (style Minecraft).
+
+COORDONNEES: dx = largeur (X), dz = profondeur (Z), dy = hauteur (Y, 0 = sol, augmente vers le haut)
+
+BLOCS:
+1=herbe(vert) 2=terre(marron) 3=pierre(gris) 4=bois(marron clair) 5=sable(jaune) 7=feuilles(vert fonce) 8=pave(gris fonce)
+
+METHODE — Construis COUCHE PAR COUCHE en partant du sol:
+1. D'abord, planifie mentalement: dimensions (largeur x profondeur x hauteur), forme generale, materiaux
+2. Genere les blocs couche par couche: dy=0 (sol/fondations), puis dy=1, dy=2, etc.
+3. Pour chaque couche, pense a la forme vue du dessus (un carre? un cercle? un L?)
+4. Utilise la SYMETRIE: si un mur va de dx=0 a dx=6, l'autre mur oppose aussi
+
+TECHNIQUES DE CONSTRUCTION:
+- Murs: remplis les bords d'un rectangle, laisse l'interieur vide (creux)
+- Porte: laisse un trou de 1x2 dans un mur (1 bloc large, 2 blocs haut)
+- Fenetre: laisse un trou de 1x1 dans un mur a dy=2 ou dy=3
+- Toit plat: remplis le dessus avec des dalles depassant de 1 bloc
+- Toit en pointe: chaque couche est plus petite que la precedente, centree
+- Pilier/colonne: un seul bloc (ou 2x2) empile sur plusieurs niveaux
+- Cercle approximatif (rayon 3): utilise un patron comme 5 blocs de large, coins arrondis
+- Escalier: un bloc de plus en hauteur a chaque pas horizontal
+
+EXEMPLE — Une petite tour de guet (5x5, hauteur 8):
+dy=0: sol 5x5 en pave(8)
+dy=1-5: murs en pierre(3) sur les bords, vide au centre, porte a (2,1,0) et (2,2,0)
+dy=6: plateforme en bois(4) 7x7 (depasse de 1 bloc)
+dy=7: creneaux alternes en pierre(3) sur les bords de la plateforme
+
+CONSTRUCTION A REALISER: {description}
+
+Reponds UNIQUEMENT en JSON valide:
+{{"plan": "description courte de ta vision: dimensions, forme, materiaux",
+"blocks": [[dx, dy, dz, block_type], ...]}}
 """
 
 
@@ -114,8 +155,9 @@ class BotBrain:
         if any(kw in msg_lower for kw in build_keywords):
             build_hint = (
                 "\nATTENTION: Le joueur demande de construire. "
-                "Tu DOIS inclure une action build dans ta reponse. "
-                "Noms valides: maison, tour, mur, pont, arbre, fontaine, pilier\n"
+                "Tu DOIS inclure une action build ou creative_build dans ta reponse. "
+                "Structures predefinies: maison, tour, mur, pont, arbre, fontaine, pilier\n"
+                "Pour quelque chose d'original (pas dans la liste), utilise creative_build avec une description.\n"
                 "Utilise les coordonnees (0, 0, 0) pour construire la ou le joueur regarde.\n"
             )
 
@@ -177,6 +219,129 @@ class BotBrain:
             f"ou propose une activite. Un seul message suffit."
         )
         return await self._query_llm(user_prompt)
+
+    async def generate_creative_blocks(self, description):
+        """Generate block list for a creative build via a dedicated LLM call.
+
+        Returns a list of (dx, dy, dz, block_type) tuples, or None on failure.
+        """
+        if not self._session:
+            return None
+
+        prompt = _CREATIVE_BUILD_PROMPT.format(description=description)
+        logger.info(f"=== CREATIVE BUILD PROMPT ===\n{prompt}\n=== END ===")
+
+        VALID_BLOCKS = {1, 2, 3, 4, 5, 7, 8}
+
+        try:
+            raw_text = await self._call_llm_raw(prompt)
+            if not raw_text:
+                return None
+
+            data = json.loads(raw_text)
+
+            # Log the LLM's construction plan if present
+            plan = data.get("plan", "")
+            if plan:
+                logger.info(f"Creative build plan: {plan}")
+
+            raw_blocks = data.get("blocks", [])
+
+            if not isinstance(raw_blocks, list):
+                logger.warning("Creative build: 'blocks' is not a list")
+                return None
+
+            blocks = []
+            for item in raw_blocks:
+                if not isinstance(item, (list, tuple)) or len(item) != 4:
+                    continue
+                try:
+                    dx, dy, dz, bt = int(item[0]), int(item[1]), int(item[2]), int(item[3])
+                except (ValueError, TypeError):
+                    continue
+                if bt not in VALID_BLOCKS:
+                    continue
+                if dy < 0:
+                    continue
+                if abs(dx) > 25 or abs(dz) > 25 or dy > 30:
+                    continue
+                blocks.append((dx, dy, dz, bt))
+
+            if len(blocks) < 3:
+                logger.warning(f"Creative build: only {len(blocks)} valid blocks, too few")
+                return None
+
+            logger.info(f"Creative build generated: {len(blocks)} blocks for '{description}'")
+            return blocks
+
+        except json.JSONDecodeError as e:
+            logger.warning(f"Creative build: invalid JSON from LLM: {e}")
+            return None
+        except Exception as e:
+            logger.error(f"Creative build generation error: {e}", exc_info=True)
+            return None
+
+    async def _call_llm_raw(self, user_prompt):
+        """Call LLM and return the raw text response (no action parsing).
+
+        Used for creative build generation where the output format differs
+        from the standard action JSON.
+        """
+        if not self._session:
+            return None
+
+        if self.provider == "openai":
+            if not OPENAI_API_KEY:
+                return None
+            payload = {
+                "model": self.model,
+                "messages": [
+                    {"role": "user", "content": user_prompt},
+                ],
+                "temperature": 0.9,
+                "max_tokens": 8000,
+                "response_format": {"type": "json_object"},
+            }
+            headers = {
+                "Authorization": f"Bearer {OPENAI_API_KEY}",
+                "Content-Type": "application/json",
+            }
+            try:
+                async with self._session.post(
+                    "https://api.openai.com/v1/chat/completions",
+                    json=payload, headers=headers,
+                    timeout=aiohttp.ClientTimeout(total=120),
+                ) as resp:
+                    if resp.status != 200:
+                        logger.warning(f"OpenAI creative build status {resp.status}")
+                        return None
+                    result = await resp.json()
+                    return result["choices"][0]["message"]["content"]
+            except Exception as e:
+                logger.error(f"Creative build OpenAI error: {e}")
+                return None
+        else:
+            # Ollama
+            payload = {
+                "model": self.model,
+                "prompt": user_prompt,
+                "stream": False,
+                "options": {"temperature": 0.9, "num_predict": 8000},
+                "format": "json",
+            }
+            try:
+                async with self._session.post(
+                    f"{OLLAMA_URL}/api/generate",
+                    json=payload,
+                    timeout=aiohttp.ClientTimeout(total=120),
+                ) as resp:
+                    if resp.status != 200:
+                        return None
+                    result = await resp.json()
+                    return result.get("response", "")
+            except Exception as e:
+                logger.error(f"Creative build Ollama error: {e}")
+                return None
 
     async def _query_llm(self, user_prompt):
         """Send prompt to the configured AI provider and parse response."""
@@ -332,6 +497,16 @@ class BotBrain:
                 return None
             return BuildStructureAction(
                 structure,
+                int(a.get("x", 0)), int(a.get("y", 0)), int(a.get("z", 0)),
+            )
+
+        elif action_type == "creative_build":
+            description = str(a.get("description", "")).strip()
+            if not description:
+                logger.warning(f"Creative build action missing description: {a}")
+                return None
+            return CreativeBuildAction(
+                description,
                 int(a.get("x", 0)), int(a.get("y", 0)), int(a.get("z", 0)),
             )
 

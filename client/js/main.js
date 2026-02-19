@@ -18,6 +18,7 @@ import { SkyManager } from './sky.js';
 import { CreatureManager } from './creatures.js';
 import { PortalSystem } from './portal.js';
 import { chunkKey, worldToChunk, parseChunkKey } from './utils.js';
+import { voiceRecognition } from './voice_recognition.js';
 import {
     CHUNK_WIDTH, CHUNK_DEPTH, BLOCK_AIR, BLOCK_WATER,
     PLACEABLE_BLOCKS, BLOCK_COLORS, BLOCK_NAMES,
@@ -257,6 +258,24 @@ function startGame(playerName) {
 
     buildBlockSelector();
 
+    // ---- Voice recognition (mic) setup ----
+    {
+        const micBtn = document.getElementById('mic-toggle');
+        if (micBtn) {
+            micBtn.style.display = 'block';
+            voiceRecognition.init(micBtn);
+            // Restore previous state
+            if (localStorage.getItem('micEnabled') === 'true') {
+                voiceRecognition.start();
+                micBtn.classList.add('active');
+            }
+            micBtn.addEventListener('click', () => {
+                voiceRecognition.toggle();
+                micBtn.classList.toggle('active', voiceRecognition.enabled);
+            });
+        }
+    }
+
     // ---- Player controller callbacks ----
 
     controller.onStep = () => audio.footstep();
@@ -346,6 +365,11 @@ function startGame(playerName) {
         // Diamond counter
         if (msg.diamond_count !== undefined) {
             updateDiamondCounter(msg.diamond_count);
+        }
+
+        // Voice recognition: set bot name for wake-word detection
+        if (msg.bot_name) {
+            voiceRecognition.setBotName(msg.bot_name);
         }
     });
 

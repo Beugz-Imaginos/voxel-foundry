@@ -19,7 +19,7 @@ from server.bot_movement import BotMovement
 from server.bot_actions import (
     ChatAction, MoveToAction, MoveToPlayerAction,
     PlaceBlockAction, BreakBlockAction, BuildStructureAction, WaitAction,
-    ShootAction, CommandCreaturesAction,
+    ShootAction, CommandCreaturesAction, CreativeBuildAction,
 )
 from server.bot_building import BuildPlanner
 from server.bot_voice import synthesize_speech
@@ -135,10 +135,13 @@ class BotCompanion:
         if target_pos:
             self._chat_targets[player_name] = target_pos
 
-        # Check if message is directed at the bot
+        # Check if message is directed at the bot (by name or keywords)
         msg_lower = message.lower()
-        triggers = ["bot", "compagnon", "comp", "aide", "construis",
-                     "viens", "suis", "salut", "hello", "hey"]
+        # Dynamic triggers from bot name: "[BOT] Compagnon" -> ["bot", "compagnon"]
+        name_words = [w.strip("[]").lower() for w in BOT_NAME.split() if len(w.strip("[]")) > 1]
+        triggers = list(set(name_words + [
+            "aide", "construis", "viens", "suis", "salut", "hello", "hey",
+        ]))
         is_directed = any(t in msg_lower for t in triggers)
 
         # Always respond if only one human player (1-on-1 conversation)
@@ -343,6 +346,54 @@ class BotCompanion:
                 await self._broadcast_chat(
                     f"Je ne connais pas '{action.structure_name}'. "
                     f"Je sais construire: maison, tour, mur, pont, arbre, fontaine, pilier !",
+                    with_voice=False,
+                )
+
+        elif isinstance(action, CreativeBuildAction):
+            # Phase 1: resolve build position (same logic as BuildStructureAction)
+            bx, bz = int(action.x), int(action.z)
+            if bx == 0 and bz == 0:
+                target = None
+                if self._last_build_player:
+                    target = self._chat_targets.pop(self._last_build_player, None)
+                if not target:
+                    for pname in list(self._chat_targets):
+                        target = self._chat_targets.pop(pname)
+                        break
+                if target:
+                    bx, bz = target
+                else:
+                    bx, bz = int(self.player.x), int(self.player.z)
+            by = self.world.find_spawn_y(bx, bz) - 1
+
+            logger.info(f"Creative build request: '{action.description}' at ({bx}, {by}, {bz})")
+            await self._broadcast_chat(
+                f"Je vais imaginer et construire {action.description}... Laisse-moi reflechir !",
+                with_voice=False,
+            )
+            await self._broadcast_status("think", f"Imagination: {action.description}")
+
+            # Phase 2: call LLM to generate the block list
+            blocks = await self.brain.generate_creative_blocks(action.description)
+
+            if blocks is None:
+                await self._broadcast_chat(
+                    "Hmm, je n'arrive pas a imaginer ca... Je vais construire autre chose une prochaine fois !",
+                    with_voice=False,
+                )
+                return
+
+            success = self.builder.start_creative_build(blocks, bx, by, bz, action.description)
+            if success:
+                self.memory.current_task = f"Construction creative: {action.description}"
+                await self._broadcast_chat(
+                    f"C'est parti ! Je construis {action.description} ({len(blocks)} blocs) !",
+                    with_voice=False,
+                )
+                await self._broadcast_status("build", f"Construction creative: {action.description}")
+            else:
+                await self._broadcast_chat(
+                    "Oups, ma construction ne tient pas debout... Tant pis !",
                     with_voice=False,
                 )
 

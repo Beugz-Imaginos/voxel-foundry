@@ -44,6 +44,14 @@ class BuildStructureAction:
 
 
 @dataclass
+class CreativeBuildAction:
+    description: str   # ex: "un phare en pierre avec une lanterne"
+    x: int
+    y: int
+    z: int
+
+
+@dataclass
 class WaitAction:
     duration: float
 

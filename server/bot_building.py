@@ -309,6 +309,27 @@ class BuildPlanner:
         logger.info(f"Build started: '{structure_name}' -> '{canonical}' ({len(self.active_plan)} blocks)")
         return True
 
+    def start_creative_build(self, blocks, origin_x, origin_y, origin_z, description="construction creative"):
+        """Start building from an LLM-generated block list.
+
+        Args:
+            blocks: list of (dx, dy, dz, block_type) tuples (relative coords)
+            origin_x, origin_y, origin_z: world position for origin
+            description: human-readable description for status messages
+        """
+        if not blocks:
+            logger.warning("Creative build: empty block list")
+            return False
+
+        self.plan_description = description
+        self.active_plan = [
+            (origin_x + dx, origin_y + dy, origin_z + dz, block_type)
+            for dx, dy, dz, block_type in blocks
+        ]
+        self.plan_index = 0
+        logger.info(f"Creative build started: '{description}' ({len(self.active_plan)} blocks)")
+        return True
+
     def next_block(self):
         """Return the next (x, y, z, block_type) to place, or None if done."""
         if self.active_plan is None or self.plan_index >= len(self.active_plan):
