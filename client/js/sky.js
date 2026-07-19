@@ -14,15 +14,15 @@ import * as THREE from 'three';
 
 // Keyframe table: time -> visual parameters
 const TIME_KEYS = [
-    { t: 0.00, sky: 0x0a0a2e, fog: 0x080820, sun: 0x334488, sunI: 0.05, hemiI: 0.10, ambI: 0.15, fillI: 0.02, fogD: 0.008 },
-    { t: 0.20, sky: 0x1a1a3e, fog: 0x151530, sun: 0x445588, sunI: 0.10, hemiI: 0.15, ambI: 0.12, fillI: 0.05, fogD: 0.007 },
-    { t: 0.25, sky: 0xd4735e, fog: 0xc86840, sun: 0xffa040, sunI: 0.50, hemiI: 0.40, ambI: 0.05, fillI: 0.15, fogD: 0.005 },
-    { t: 0.30, sky: 0x6eb4e8, fog: 0x6eb4e8, sun: 0xfff0d0, sunI: 0.80, hemiI: 0.60, ambI: 0.00, fillI: 0.25, fogD: 0.003 },
-    { t: 0.50, sky: 0x78b9e8, fog: 0x78b9e8, sun: 0xfff4e0, sunI: 1.00, hemiI: 0.70, ambI: 0.00, fillI: 0.30, fogD: 0.003 },
-    { t: 0.70, sky: 0x6eb4e8, fog: 0x6eb4e8, sun: 0xfff0d0, sunI: 0.80, hemiI: 0.60, ambI: 0.00, fillI: 0.25, fogD: 0.003 },
-    { t: 0.75, sky: 0xe87040, fog: 0xd06535, sun: 0xff8830, sunI: 0.50, hemiI: 0.40, ambI: 0.05, fillI: 0.15, fogD: 0.005 },
-    { t: 0.80, sky: 0x2a2a50, fog: 0x202040, sun: 0x556688, sunI: 0.15, hemiI: 0.20, ambI: 0.10, fillI: 0.05, fogD: 0.007 },
-    { t: 1.00, sky: 0x0a0a2e, fog: 0x080820, sun: 0x334488, sunI: 0.05, hemiI: 0.10, ambI: 0.15, fillI: 0.02, fogD: 0.008 },
+    { t: 0.00, sky: 0x05071f, fog: 0x0b1232, sun: 0x6f8fff, sunI: 0.11, hemiI: 0.18, ambI: 0.16, fillI: 0.06, fogD: 0.009 },
+    { t: 0.20, sky: 0x11173c, fog: 0x17234d, sun: 0x7f9fff, sunI: 0.17, hemiI: 0.24, ambI: 0.13, fillI: 0.09, fogD: 0.008 },
+    { t: 0.25, sky: 0xb95c69, fog: 0xa65758, sun: 0xffa65f, sunI: 0.52, hemiI: 0.38, ambI: 0.08, fillI: 0.16, fogD: 0.0055 },
+    { t: 0.30, sky: 0x638fbd, fog: 0x698fad, sun: 0xffe2bd, sunI: 0.78, hemiI: 0.50, ambI: 0.08, fillI: 0.21, fogD: 0.0036 },
+    { t: 0.50, sky: 0x6aa4d4, fog: 0x709cba, sun: 0xffebce, sunI: 0.92, hemiI: 0.55, ambI: 0.08, fillI: 0.22, fogD: 0.0034 },
+    { t: 0.70, sky: 0x638fbd, fog: 0x698fad, sun: 0xffe2bd, sunI: 0.78, hemiI: 0.50, ambI: 0.08, fillI: 0.21, fogD: 0.0036 },
+    { t: 0.75, sky: 0xc65a48, fog: 0xa74b45, sun: 0xff8647, sunI: 0.52, hemiI: 0.38, ambI: 0.08, fillI: 0.16, fogD: 0.0055 },
+    { t: 0.80, sky: 0x161d48, fog: 0x1c2853, sun: 0x738dd4, sunI: 0.20, hemiI: 0.25, ambI: 0.13, fillI: 0.09, fogD: 0.008 },
+    { t: 1.00, sky: 0x05071f, fog: 0x0b1232, sun: 0x6f8fff, sunI: 0.11, hemiI: 0.18, ambI: 0.16, fillI: 0.06, fogD: 0.009 },
 ];
 
 const _c1 = new THREE.Color();

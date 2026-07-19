@@ -55,6 +55,9 @@ export class PlayerController {
 
         // FOV smoothing
         this.currentFOV = BASE_FOV;
+        this.baseFOV = Number(localStorage.getItem('voxelFov')) || BASE_FOV;
+        this.currentFOV = this.baseFOV;
+        this.sensitivity = Number(localStorage.getItem('voxelSensitivity')) || 1;
 
         // Step tracking for footstep sounds
         this.stepDistance = 0;
@@ -91,7 +94,12 @@ export class PlayerController {
 
         canvas.addEventListener('click', () => {
             if (!this.pointerLocked) {
-                canvas.requestPointerLock();
+                try {
+                    const request = canvas.requestPointerLock();
+                    request?.catch?.(() => {});
+                } catch (_) {
+                    // Embedded browsers may intentionally deny pointer lock.
+                }
             }
         });
 
@@ -102,7 +110,7 @@ export class PlayerController {
         document.addEventListener('mousemove', (e) => {
             if (!this.pointerLocked) return;
 
-            const sensitivity = 0.002;
+            const sensitivity = 0.002 * this.sensitivity;
             this.yaw -= e.movementX * sensitivity;
             this.pitch -= e.movementY * sensitivity;
 
@@ -311,12 +319,16 @@ export class PlayerController {
         this.roll += (targetRoll - this.roll) * (1 - Math.exp(-10 * dt));
 
         // Smooth FOV transition
-        const targetFOV = this.isSprinting ? SPRINT_FOV : BASE_FOV;
+        const targetFOV = this.isSprinting ? this.baseFOV + (SPRINT_FOV - BASE_FOV) : this.baseFOV;
         this.currentFOV += (targetFOV - this.currentFOV) * (1 - Math.exp(-8 * dt));
         this.camera.fov = this.currentFOV;
         this.camera.updateProjectionMatrix();
 
-        // Apply camera position
+        this.syncCamera();
+    }
+
+    syncCamera() {
+        // Keep the camera at the server spawn even before pointer lock is granted.
         this.camera.position.set(
             this.position.x + this.bobOffsetX,
             this.position.y + PLAYER_EYE_HEIGHT + this.bobOffsetY + this.landingDip,
@@ -324,6 +336,17 @@ export class PlayerController {
         );
         const euler = new THREE.Euler(this.pitch, this.yaw, this.roll, 'YXZ');
         this.camera.quaternion.setFromEuler(euler);
+    }
+
+    setFOV(value) {
+        this.baseFOV = Math.max(60, Math.min(90, Number(value) || BASE_FOV));
+        if (!this.isSprinting) this.currentFOV = this.baseFOV;
+        this.camera.fov = this.currentFOV;
+        this.camera.updateProjectionMatrix();
+    }
+
+    setSensitivity(value) {
+        this.sensitivity = Math.max(0.5, Math.min(2, Number(value) || 1));
     }
 
     _moveWithCollision(dt) {

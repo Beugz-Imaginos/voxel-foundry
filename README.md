@@ -4,8 +4,7 @@
 
 Construis, explore, combats et collabore dans un monde procedural infini — le tout directement depuis ton navigateur. Aucune installation client requise, juste un serveur Python et c'est parti.
 
-<!-- Ajoute ici des screenshots ou un GIF du jeu -->
-<!-- ![Screenshot](docs/screenshot.png) -->
+![Concept de l'interface de jeu](docs/design/gameplay-hud-concept.png)
 
 ---
 
@@ -16,7 +15,25 @@ Construis, explore, combats et collabore dans un monde procedural infini — le 
 - Iles flottantes dans le ciel
 - Systeme de grottes avec tunnels spaghetti et cavernes massives
 - Arbres varies : buissons, arbres standards, coniferes, chenes geants
-- Blocs : herbe, terre, pierre, bois, sable, eau, feuilles, pave
+- Monde persistant dans SQLite avec sauvegarde periodique et snapshots
+- 14 blocs constructibles, dont pierre runique, cristal arcanique, obsidienne et brique lumineuse
+- Monuments propres aux biomes : cercle des Veilleurs, sanctuaire verdoyant, cairn des vents, balise d'orage et porte solaire
+- Micro-sites d'exploration propres aux biomes : bornes a lucioles, troncs fongiques, cairns murmures, cristaux de givre et ruines solaires
+- Corridors architecturaux intermediaires : chemins aux lanternes, arches vivantes, routes du vent, vigies de givre et colonnades solaires
+- Citadelles-vistas multi-chunks avec murailles, portes, quatre tours, donjon central, approches suspendues et palette propre au biome
+- Profils visuels Économie, Équilibrée, Adaptative et Épique : résolution dynamique, bloom, ombres et distance de vue ajustés sans changer la direction artistique
+- Streaming progressif avec décodage ordonné, reconstruction des meshes budgétée par image et caches bornés pour les longues explorations
+- LOD sémantique : le terrain reste intact tandis que végétation, accessoires, magie, ombres et créatures distantes s'allègent progressivement
+- Vegetation procedurale et palette atmospherique adaptees a chaque biome
+- Atlas hybride haute definition : surfaces naturelles procedurales et six materiaux fantasy peints en 64 px avec fallback automatique
+- Huit sprites de vegetation fantasy en 128 px avec transparence, vent dynamique et fallback procedural
+- Pollen, spores, lucioles, givre et braises de sable propres a chaque biome
+- Vegetation reactive au passage du joueur, aux bourrasques et aux impulsions arcaniques
+- Accessoires 3D de premier plan : fleurs arcaniques, champignons lumineux, bruyere, cristaux de givre et braises du desert
+- Meteo fantasy synchronisee : brume, pluie argentee, pollen, spores, neige cristalline et poussiere arcanique
+- Paysage sonore procedural adapte au biome, a la meteo, a la nuit et a l'immersion sous l'eau, avec appels lointains et pas propres aux materiaux
+- Voix animales procedurales et spatialisees : cris sociaux, curiosite, pature, grondements, hurlements, enchantements et benedictions, limites de 2 a 4 voix selon le profil de performance
+- Lune, aurores arcaniques, halos lumineux, lucioles magiques et bannieres de decouverte
 
 ### Multijoueur temps reel
 - Jusqu'a **5 joueurs** simultanes via WebSocket
@@ -25,14 +42,18 @@ Construis, explore, combats et collabore dans un monde procedural infini — le 
 
 ### Bot IA compagnon
 - Un bot autonome pilote par **LLM** (modele de langage)
-- Supporte **Ollama** (LLM local) ou **OpenAI / ChatGPT** (cloud)
+- Supporte **Ollama** et **OpenAI**, avec basculement automatique configure par `AI_PROVIDER_ORDER`
 - Repond aux messages des joueurs, explore, commente le paysage
-- Construit des structures sur demande : maison, tour, mur, pont, arbre, fontaine, pilier
+- Construit des structures sur demande : tours, sanctuaires, maisons, ponts, fontaines, forteresses et arbres monumentaux
+- Bibliotheque hors ligne de **35 architectures fantasy** : 7 silhouettes, chacune remaniee avec les materiaux et la signature visuelle des 5 biomes
 - Systeme de memoire : se souvient des conversations et des joueurs
 - Personnalite configurable via `.env`
+- File mondiale equitable : `/build`, selection selon le biome vise, projection holographique avec grille et balayage, revision, confirmation et `/undo`
+- Materialisation visible bloc par bloc : la silhouette fantome s'efface avec la progression reelle et chaque lot produit des impacts arcaniques
 
 ### Combat FPS
 - Tire des projectiles avec systeme de charge (maintenir clic gauche)
+- Outil de forge visible en vue subjective, anime pendant la marche, la construction, l'inspection et le tir
 - Degats de zone avec splash proportionnel a la charge
 - Barre de vie, respawn, compteur de kills
 - Taches de sang sur les blocs
@@ -48,9 +69,19 @@ Construis, explore, combats et collabore dans un monde procedural infini — le 
 - Fonctionne pour les joueurs, projectiles et creatures
 
 ### Creatures
-- Lapins avec IA : idle, marche, saut, fuite devant les joueurs
-- 4 variantes de couleur
-- Noyade dans l'eau, despawn a distance
+- 10 variantes visuelles liees aux biomes : cinq especes passives et cinq predateurs
+- IA visible et rythmee par le monde : repos nocturne, pature, curiosite, sociabilite, marche, saut, fuite, chasse, attaque et repas
+- Predateurs en meute : patrouille, cohesion de groupe, observation a distance et hurlements nocturnes
+- Yeux et cristaux emissifs, silhouettes, oreilles, course et posture propres aux especes
+- Interaction `E` : lien arcanique temporaire et suivi du joueur, ou refus d'un predateur en chasse
+- Gardiens monumentaux flottants, avec silhouette, couleurs et benediction propres a leur biome
+- Progression d'exploration : chaque nouveau site examine restaure un fragment de vestige dans le HUD
+- Cinq secrets de biome conditionnels : les vestiges donnent des indices puis s'eveillent selon l'aube, la brume, le crepuscule, la nuit arcanique ou le haut soleil
+- Chaque secret eveille restaure le joueur et augmente sa vitalite maximale, avec une progression individuelle compatible avec les expeditions a quatre
+- L'eveil d'un secret traverse l'ecosysteme : les gardiens benissent, la faune se rassemble et les predateurs observent le groupe a distance
+- Impulsion arcanique `R` : revele les vestiges proches, eveille les gardiens, attire la faune passive et repousse les predateurs
+- Perception locale indexee spatialement et cadence reseau adaptative : poursuites fluides, faune calme environ quatre fois moins bavarde
+- Noyade dans l'eau et despawn a distance
 
 ### Cycle jour/nuit
 - Ciel dynamique avec transitions de couleurs
@@ -86,6 +117,14 @@ Ou sur Windows, double-clique sur `run.bat`.
 
 Puis ouvre **http://localhost:5000** dans ton navigateur et joue !
 
+### Inviter des amis en HTTPS
+
+1. Installe `cloudflared` et copie `.env.example` vers `.env`.
+2. Remplace `FRIEND_ACCESS_CODE` par un code prive.
+3. Double-clique sur `run-public.bat` puis partage l'adresse HTTPS affichee et le code separement.
+
+Le tunnel n'ouvre aucun port sur la box. L'alpha est limitee a cinq joueurs et cible Chrome/Edge sur ordinateur.
+
 ---
 
 ## Configuration
@@ -95,6 +134,7 @@ Copie `.env.example` en `.env` et modifie selon tes besoins :
 | Variable | Defaut | Description |
 |----------|--------|-------------|
 | `AI_PROVIDER` | `ollama` | Provider IA : `ollama` ou `openai` |
+| `AI_PROVIDER_ORDER` | `ollama,openai` | Ordre de basculement des providers IA |
 | `OLLAMA_URL` | `http://localhost:11434` | URL du serveur Ollama |
 | `OLLAMA_MODEL` | `qwen2.5:7b` | Modele Ollama a utiliser |
 | `OPENAI_API_KEY` | *(vide)* | Ta cle API OpenAI |
@@ -106,7 +146,15 @@ Copie `.env.example` en `.env` et modifie selon tes besoins :
 | `DAY_NIGHT_CYCLE` | `true` | Active le cycle jour/nuit |
 | `DAY_DURATION` | `600` | Duree d'un jour complet (secondes) |
 | `TEXTURES_ENABLED` | `true` | Active les textures |
-| `MAX_RABBITS` | `10` | Nombre max de creatures |
+| `MAX_RABBITS` | `10` | Population passive de base ; jusqu'a 16 a quatre joueurs, plafond strict |
+| `MAX_WOLVES` | `2` | Nombre maximal de predateurs simultanes (`0` les desactive) |
+| `WOLF_SPAWN_RABBIT_THRESHOLD` | `5` | Population passive requise avant l'apparition d'un predateur |
+| `FRIEND_ACCESS_CODE` | *(vide)* | Code exige avant l'entree dans le monde |
+| `DATA_DIR` | `./data` | Base du monde et snapshots locaux |
+| `WORLD_SEED` | `42` | Graine déterministe utilisée pour générer les biomes et monuments |
+| `SPAWN_X`, `SPAWN_Z` | `8`, `8` | Point d’arrivée des joueurs dans le monde |
+| `BACKUP_INTERVAL` | `1800` | Frequence des snapshots en secondes |
+| `BOT_UNDO_TTL` | `600` | Fenetre d'annulation des constructions IA |
 
 ---
 
@@ -124,6 +172,8 @@ Copie `.env.example` en `.env` et modifie selon tes besoins :
 | `Clic gauche` | Casser un bloc / Tirer (mode portail) |
 | `Clic droit` | Placer un bloc / Portail bleu |
 | `Molette` | Bloc suivant/precedent |
+
+Commandes du chat : `/build une tour runique`, `/undo`, `help` et `go:X:Y:Z`.
 
 ---
 
@@ -147,7 +197,19 @@ Le bot compagnon est pilote par un modele de langage. Tu as le choix entre deux 
    ```
 2. Relance le serveur
 
-Le bot repond en JSON structure avec des actions (parler, se deplacer, construire...) — le meme format quel que soit le provider.
+Le bot repond en JSON structure avec des actions (parler, se deplacer, construire...) et passe au provider suivant si le premier est indisponible.
+
+### Administration du monde
+
+Le serveur doit etre arrete pour une remise a zero :
+
+```bash
+py -m server.admin status
+py -m server.admin snapshot --label avant-soiree
+py -m server.admin reset --seed 4242
+```
+
+La commande `reset` cree d'abord un snapshot recuperable.
 
 ---
 
@@ -192,7 +254,7 @@ voxel-foundry/
 │       ├── chat.js           # Interface de chat
 │       ├── sky.js            # Ciel et cycle jour/nuit
 │       ├── network.js        # Client WebSocket
-│       ├── texture_atlas.js  # Atlas de textures procedural
+│       ├── texture_atlas.js  # Atlas hybride procedural + materiaux fantasy
 │       ├── constants.js      # Constantes du jeu
 │       └── utils.js          # Utilitaires
 ├── textures/                  # Documentation textures
@@ -223,10 +285,10 @@ Aucune dependance npm, aucun bundler — Three.js est charge depuis un CDN. Le f
 Le projet est ouvert aux contributions ! Voici quelques idees :
 
 - Nouveaux types de blocs et biomes
-- Ameliorer l'IA des creatures (nouveaux animaux, comportements)
-- Ajouter des structures generees (villages, donjons)
+- Ajouter des creatures volantes et des gardiens de monuments
+- Ajouter des villages et des donjons multi-chunks
 - Systeme d'inventaire et de craft
-- Ameliorer le rendu (ombres, eclairage)
+- Ajouter un pipeline de post-traitement optionnel pour les machines puissantes
 - Support d'autres providers IA
 - Optimisations performances (LOD, frustum culling)
 

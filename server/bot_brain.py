@@ -6,7 +6,8 @@ import logging
 import aiohttp
 from server.config import (
     AI_PROVIDER, OLLAMA_URL, OLLAMA_MODEL, OLLAMA_TIMEOUT,
-    OPENAI_API_KEY, OPENAI_MODEL, BOT_PERSONALITY,
+    OPENAI_API_KEY, OPENAI_MODEL, BOT_PERSONALITY, AI_PROVIDER_ORDER,
+    PLACEABLE_BLOCK_IDS,
 )
 from server.bot_actions import (
     ChatAction, MoveToAction, MoveToPlayerAction,
@@ -19,7 +20,7 @@ logger = logging.getLogger("bot.brain")
 # ---- Base rules (appended to personality prompt from .env) ----
 
 _BASE_RULES = """
-Blocs: herbe(1), terre(2), pierre(3), bois(4), sable(5), feuilles(7), pave(8)
+Blocs: herbe(1), terre(2), pierre(3), bois(4), sable(5), feuilles(7), pave(8), pierre runique(10), cristal arcanique(11), obsidienne(12), bois sombre(13), pierre lunaire(14), brique lumineuse(15)
 
 Reponds UNIQUEMENT en JSON valide:
 {
@@ -89,7 +90,7 @@ _CREATIVE_BUILD_PROMPT = """Tu es un architecte expert en construction voxel (st
 COORDONNEES: dx = largeur (X), dz = profondeur (Z), dy = hauteur (Y, 0 = sol, augmente vers le haut)
 
 BLOCS:
-1=herbe(vert) 2=terre(marron) 3=pierre(gris) 4=bois(marron clair) 5=sable(jaune) 7=feuilles(vert fonce) 8=pave(gris fonce)
+1=herbe(vert) 2=terre(marron) 3=pierre(gris) 4=bois(marron clair) 5=sable(jaune) 7=feuilles(vert fonce) 8=pave(gris fonce) 10=pierre runique 11=cristal arcanique 12=obsidienne 13=bois sombre 14=pierre lunaire 15=brique lumineuse
 
 METHODE — Construis COUCHE PAR COUCHE en partant du sol:
 1. D'abord, planifie mentalement: dimensions (largeur x profondeur x hauteur), forme generale, materiaux
@@ -126,7 +127,10 @@ class BotBrain:
         self.memory = memory
         self._session = None
         self.provider = AI_PROVIDER
-        self.model = OPENAI_MODEL if self.provider == "openai" else OLLAMA_MODEL
+        self._models = {"ollama": OLLAMA_MODEL, "openai": OPENAI_MODEL}
+        self.model = self._models.get(self.provider, OLLAMA_MODEL)
+        configured = [p for p in AI_PROVIDER_ORDER if p in self._models]
+        self.provider_order = list(dict.fromkeys([self.provider, *configured]))
         self.system_prompt = BOT_PERSONALITY + "\n" + _BASE_RULES
 
     async def start(self):
@@ -141,6 +145,7 @@ class BotBrain:
         """Change the LLM model."""
         if model_name:
             self.model = model_name
+            self._models[self.provider] = model_name
             logger.info(f"Bot model set to: {model_name}")
 
     async def think_reactive(self, player_name, message, bot_x, bot_y, bot_z,
@@ -237,7 +242,7 @@ class BotBrain:
         prompt = _CREATIVE_BUILD_PROMPT.format(description=description)
         logger.info(f"=== CREATIVE BUILD PROMPT ===\n{prompt}\n=== END ===")
 
-        VALID_BLOCKS = {1, 2, 3, 4, 5, 7, 8}
+        valid_blocks = PLACEABLE_BLOCK_IDS - {6}
 
         try:
             raw_text = await self._call_llm_raw(prompt)
@@ -265,7 +270,7 @@ class BotBrain:
                     dx, dy, dz, bt = int(item[0]), int(item[1]), int(item[2]), int(item[3])
                 except (ValueError, TypeError):
                     continue
-                if bt not in VALID_BLOCKS:
+                if bt not in valid_blocks:
                     continue
                 if dy < 0:
                     continue
@@ -296,11 +301,22 @@ class BotBrain:
         if not self._session:
             return None
 
-        if self.provider == "openai":
+        for provider in self.provider_order:
+            result = await self._call_provider_raw(provider, user_prompt)
+            if result:
+                if provider != self.provider:
+                    logger.info("AI fallback succeeded with %s", provider)
+                return result
+        return None
+
+    async def _call_provider_raw(self, provider, user_prompt):
+        """Call one provider for a JSON-only response."""
+        if provider == "openai":
             if not OPENAI_API_KEY:
+                logger.debug("Skipping OpenAI fallback: no API key")
                 return None
             payload = {
-                "model": self.model,
+                "model": self._models["openai"],
                 "messages": [
                     {"role": "user", "content": user_prompt},
                 ],
@@ -324,12 +340,12 @@ class BotBrain:
                     result = await resp.json()
                     return result["choices"][0]["message"]["content"]
             except Exception as e:
-                logger.error(f"Creative build OpenAI error: {e}")
+                logger.warning(f"Creative build OpenAI error: {e}")
                 return None
-        else:
+        if provider == "ollama":
             # Ollama
             payload = {
-                "model": self.model,
+                "model": self._models["ollama"],
                 "prompt": user_prompt,
                 "stream": False,
                 "options": {"temperature": 0.9, "num_predict": 8000},
@@ -346,8 +362,9 @@ class BotBrain:
                     result = await resp.json()
                     return result.get("response", "")
             except Exception as e:
-                logger.error(f"Creative build Ollama error: {e}")
+                logger.warning(f"Creative build Ollama error: {e}")
                 return None
+        return None
 
     async def _query_llm(self, user_prompt):
         """Send prompt to the configured AI provider and parse response."""
@@ -356,14 +373,22 @@ class BotBrain:
 
         logger.info(f"=== BOT PROMPT SENT ===\n{user_prompt}\n=== END PROMPT ===")
 
-        if self.provider == "openai":
-            return await self._query_openai(user_prompt)
-        return await self._query_ollama(user_prompt)
+        for provider in self.provider_order:
+            if provider == "openai" and not OPENAI_API_KEY:
+                continue
+            actions = (await self._query_openai(user_prompt)
+                       if provider == "openai"
+                       else await self._query_ollama(user_prompt))
+            if actions:
+                if provider != self.provider:
+                    logger.info("AI fallback succeeded with %s", provider)
+                return actions
+        return [ChatAction("La forge mentale est indisponible pour le moment.")]
 
     async def _query_ollama(self, user_prompt):
         """Send prompt to Ollama and parse response into actions."""
         payload = {
-            "model": self.model,
+            "model": self._models["ollama"],
             "prompt": user_prompt,
             "system": self.system_prompt,
             "stream": False,
@@ -389,7 +414,7 @@ class BotBrain:
 
         except asyncio.TimeoutError:
             logger.warning("Ollama request timed out")
-            return [ChatAction("Hmm, j'ai perdu le fil de mes pensees...")]
+            return []
         except aiohttp.ClientError as e:
             logger.warning(f"Ollama connection error: {e}")
             return []
@@ -404,7 +429,7 @@ class BotBrain:
             return []
 
         payload = {
-            "model": self.model,
+            "model": self._models["openai"],
             "messages": [
                 {"role": "system", "content": self.system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -436,7 +461,7 @@ class BotBrain:
 
         except asyncio.TimeoutError:
             logger.warning("OpenAI request timed out")
-            return [ChatAction("Hmm, j'ai perdu le fil de mes pensees...")]
+            return []
         except aiohttp.ClientError as e:
             logger.warning(f"OpenAI connection error: {e}")
             return []
@@ -487,7 +512,7 @@ class BotBrain:
 
         elif action_type == "place_block":
             bt = int(a["block_type"])
-            if bt < 1 or bt > 8 or bt == 6:
+            if bt not in PLACEABLE_BLOCK_IDS or bt == 6:
                 return None
             return PlaceBlockAction(int(a["x"]), int(a["y"]), int(a["z"]), bt)
 

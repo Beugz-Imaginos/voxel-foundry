@@ -34,6 +34,10 @@ export class BlockInteraction {
         this.onBreak = null;  // (x, y, z, blockType)
         this.onPlace = null;  // (x, y, z, blockType)
         this.onSelect = null; // ()
+        this.onInspect = null; // (x, y, z, blockType)
+        this.onInteract = null; // () => true when a contextual interaction consumed E
+        this.onTargetChange = null; // (target, blockType)
+        this._lastTargetKey = '';
         this.onPortalShoot = null; // (color) — 'blue' or 'orange'
 
         this._setupInput();
@@ -66,6 +70,13 @@ export class BlockInteraction {
                 this.selectedBlock = PLACEABLE_BLOCKS[this.selectedIndex];
                 this._updateSelector();
                 this.onSelect?.();
+            }
+            if (e.code === 'KeyE' && document.pointerLockElement) {
+                if (this.onInteract?.()) return;
+                if (this.targetBlock) {
+                    const { x, y, z } = this.targetBlock;
+                    this.onInspect?.(x, y, z, clientWorld.getBlock(x, y, z));
+                }
             }
         });
 
@@ -112,6 +123,16 @@ export class BlockInteraction {
         } else {
             this.highlightMesh.visible = false;
             this._highlightTime = 0;
+        }
+        const nextKey = this.targetBlock
+            ? `${this.targetBlock.x},${this.targetBlock.y},${this.targetBlock.z}`
+            : '';
+        if (nextKey !== this._lastTargetKey) {
+            this._lastTargetKey = nextKey;
+            const type = this.targetBlock
+                ? clientWorld.getBlock(this.targetBlock.x, this.targetBlock.y, this.targetBlock.z)
+                : BLOCK_AIR;
+            this.onTargetChange?.(this.targetBlock, type);
         }
     }
 

@@ -5,7 +5,9 @@
 import { CHUNK_WIDTH, CHUNK_DEPTH, CHUNK_HEIGHT, BLOCK_AIR, META_DIAMOND_DAMAGE_SHIFT, META_DIAMOND_DAMAGE_MASK } from './constants.js';
 import { chunkKey, blockIndex } from './utils.js';
 
-const MAX_CHUNK_CACHE = 800;
+// 289 chunks are required by the optional 8-chunk "epic" view. Keep enough
+// headroom for one movement ring without retaining an entire travelled world.
+const MAX_CHUNK_CACHE = 384;
 
 class ClientWorld {
     constructor() {
@@ -28,8 +30,35 @@ class ClientWorld {
         } else {
             metadata = new Uint8Array(blocks.length);
         }
-        this.chunks.set(chunkKey(cx, cz), { cx, cz, blocks, metadata, lastAccess: performance.now() });
+        this.chunks.set(chunkKey(cx, cz), {
+            cx, cz, blocks, metadata,
+            biomes: new Uint8Array(CHUNK_WIDTH * CHUNK_DEPTH),
+            lastAccess: performance.now(),
+        });
         this._evictOldest();
+    }
+
+    loadChunkBytes(cx, cz, blocks, metadata, biomes = null) {
+        this.chunks.set(chunkKey(cx, cz), {
+            cx,
+            cz,
+            blocks: new Uint8Array(blocks),
+            metadata: new Uint8Array(metadata),
+            biomes: biomes ? new Uint8Array(biomes) : new Uint8Array(CHUNK_WIDTH * CHUNK_DEPTH),
+            lastAccess: performance.now(),
+        });
+        this._evictOldest();
+    }
+
+    getBiome(wx, wz) {
+        const cx = Math.floor(wx / CHUNK_WIDTH);
+        const cz = Math.floor(wz / CHUNK_DEPTH);
+        const chunk = this.chunks.get(chunkKey(cx, cz));
+        if (!chunk?.biomes) return 0;
+        const lx = wx - cx * CHUNK_WIDTH;
+        const lz = wz - cz * CHUNK_DEPTH;
+        if (lx < 0 || lx >= CHUNK_WIDTH || lz < 0 || lz >= CHUNK_DEPTH) return 0;
+        return chunk.biomes[lx + lz * CHUNK_WIDTH];
     }
 
     unloadChunk(cx, cz) {

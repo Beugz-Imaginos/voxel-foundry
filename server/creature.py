@@ -6,7 +6,9 @@ import uuid
 import logging
 
 from server.config import (
-    CHUNK_HEIGHT, BLOCK_AIR, BLOCK_WATER, BLOCK_GRASS,
+    CHUNK_WIDTH, CHUNK_DEPTH, CHUNK_HEIGHT, BLOCK_AIR, BLOCK_WATER, BLOCK_GRASS,
+    BLOCK_RUNE_STONE, BLOCK_ARCANE_CRYSTAL, BLOCK_OBSIDIAN,
+    BLOCK_MOONSTONE, BLOCK_LUMINOUS_BRICK,
     CREATURE_SPAWN_RADIUS, CREATURE_DESPAWN_RADIUS,
     CREATURE_MAX_PER_AREA, RABBIT_SPEED, RABBIT_HP,
     WOLF_MAX, WOLF_SPAWN_RABBIT_THRESHOLD,
@@ -27,19 +29,39 @@ RABBIT_COLOR_VARIANTS = [
     3,  # pinkish white
 ]
 
+BIOME_SPECIES = {
+    0: ("Lièvre solaire", "Chien du crépuscule"),
+    1: ("Lièvre-mousse", "Loup des racines"),
+    2: ("Bondisseur de brume", "Loup des vents"),
+    3: ("Lièvre de givre", "Loup de cristal"),
+    4: ("Gerboise de braise", "Chacal solaire"),
+}
+
+GUARDIAN_SPECIES = {
+    0: "Veilleur de l'Aube",
+    1: "Gardien sylvestre",
+    2: "Sentinelle des vents",
+    3: "Veilleur de l'orage",
+    4: "Gardien solaire",
+}
+
 
 class Creature:
     """A single creature entity."""
 
-    def __init__(self, x, y, z, creature_type="rabbit"):
+    def __init__(self, x, y, z, creature_type="rabbit", biome=0):
         self.id = str(uuid.uuid4())[:8]
         self.type = creature_type
         self.x, self.y, self.z = float(x), float(y), float(z)
         self.vx, self.vy, self.vz = 0.0, 0.0, 0.0
         self.yaw = random.random() * math.pi * 2
+        self.biome = int(biome)
 
         # Type-specific stats
-        if creature_type == "wolf":
+        if creature_type == "guardian":
+            self.hp = WOLF_HP * 3
+            self.speed = 1.4
+        elif creature_type == "wolf":
             self.hp = WOLF_HP
             self.speed = WOLF_SPEED
         else:
@@ -68,6 +90,20 @@ class Creature:
         self.attack_target_id = None    # player id being attacked
         self.eat_timer = 0.0            # eating countdown
         self.attack_cooldown = 0.0      # melee attack cooldown
+        # Guardian-specific orbit anchor.
+        self.anchor_x = self.x
+        self.anchor_y = self.y
+        self.anchor_z = self.z
+        self.home_chunk = None
+        self.orbit_phase = random.random() * math.pi * 2
+        # Low-frequency social memory. These fields are intentionally tiny and
+        # keep the richer behaviour server-authoritative for every player.
+        self.home_x = self.x
+        self.home_z = self.z
+        self.social_target_id = None
+        self.interest_target_id = None
+        self.network_elapsed = random.uniform(0.0, 0.25)
+        self.last_network_state = None
 
     def to_dict(self):
         d = {
@@ -79,12 +115,18 @@ class Creature:
             "yaw": round(self.yaw, 2),
             "hp": self.hp,
             "color_variant": self.color_variant,
+            "biome": self.biome,
+            "state": self.state,
         }
         if self.drowned:
             d["drowned"] = True
-        if self.type == "wolf" and self.state == "eating":
-            d["state"] = "eating"
         return d
+
+    def to_spawn_dict(self):
+        """Serialize an initial spawn without colliding with the event type field."""
+        payload = self.to_dict()
+        payload["creature_type"] = payload.pop("type")
+        return payload
 
 
 class CreatureManager:
@@ -95,6 +137,9 @@ class CreatureManager:
         self.network = network_module
         self.creatures = {}  # id -> Creature
         self.spawn_timer = 0.0
+        self.guarded_chunks = set()
+        self.spatial_cells = {}
+        self.spatial_cell_size = 12.0
 
     async def tick(self, dt):
         """Update all creatures: AI, physics, spawn/despawn."""
@@ -108,8 +153,10 @@ class CreatureManager:
             self.spawn_timer = 0.0
             await self._try_spawn(players)
             await self._try_spawn_wolf()
+            await self._try_spawn_guardian(players)
             await self._despawn_distant(players)
 
+        self._rebuild_spatial_index()
         updates = []
         dead = []
 
@@ -120,13 +167,16 @@ class CreatureManager:
             if c.drowned:
                 # Drowned: only float, no AI
                 self._update_drowned(c, dt)
+            elif c.type == "guardian":
+                self._update_guardian_ai(c, dt)
             elif c.type == "wolf":
                 await self._update_wolf_ai(c, dt)
                 self._update_physics(c, dt)
             else:
                 self._update_ai(c, dt)
                 self._update_physics(c, dt)
-            updates.append(c.to_dict())
+            if self._should_sync(c, dt):
+                updates.append(c.to_dict())
 
         # Remove dead (killed by projectile, not drowned)
         for c in dead:
@@ -154,6 +204,63 @@ class CreatureManager:
                 "creatures": updates,
             })
 
+    def _rebuild_spatial_index(self):
+        """Build one small hash per tick instead of repeated all-to-all scans."""
+        cells = {}
+        size = self.spatial_cell_size
+        for creature in self.creatures.values():
+            if not creature.alive or creature.drowned:
+                continue
+            key = (math.floor(creature.x / size), math.floor(creature.z / size))
+            cells.setdefault(key, []).append(creature)
+        self.spatial_cells = cells
+
+    @staticmethod
+    def _passive_cap(player_count):
+        """Scale ambient life for co-op while keeping a strict server ceiling."""
+        return CREATURE_MAX_PER_AREA + min(6, max(0, int(player_count) - 1) * 2)
+
+    def _nearby_creatures(self, creature, radius, creature_type=None):
+        """Yield local neighbours from the spatial hash in deterministic cells."""
+        if not self.spatial_cells:
+            self._rebuild_spatial_index()
+        size = self.spatial_cell_size
+        cell_radius = max(1, math.ceil(radius / size))
+        center_x = math.floor(creature.x / size)
+        center_z = math.floor(creature.z / size)
+        radius_sq = radius * radius
+        for cell_x in range(center_x - cell_radius, center_x + cell_radius + 1):
+            for cell_z in range(center_z - cell_radius, center_z + cell_radius + 1):
+                for other in self.spatial_cells.get((cell_x, cell_z), ()):
+                    if other is creature or (creature_type and other.type != creature_type):
+                        continue
+                    dx = other.x - creature.x
+                    dz = other.z - creature.z
+                    if dx * dx + dz * dz <= radius_sq:
+                        yield other
+
+    @staticmethod
+    def _should_sync(creature, dt):
+        """Keep chases smooth while sending calm wildlife at a lower cadence."""
+        creature.network_elapsed += dt
+        state_changed = creature.state != creature.last_network_state
+        active_states = {
+            "walking", "jumping", "fleeing", "hunting", "aggressive",
+            "enchanted", "socializing", "curious", "watching",
+        }
+        moving = abs(creature.vx) + abs(creature.vy) + abs(creature.vz) > 0.08
+        if creature.type == "guardian":
+            interval = 0.34
+        elif moving or creature.state in active_states:
+            interval = 0.16
+        else:
+            interval = 0.72
+        if not state_changed and creature.network_elapsed < interval:
+            return False
+        creature.network_elapsed = 0.0
+        creature.last_network_state = creature.state
+        return True
+
     def damage(self, creature_id, amount):
         """Apply damage. Returns creature if killed, None otherwise."""
         c = self.creatures.get(creature_id)
@@ -164,6 +271,53 @@ class CreatureManager:
             c.alive = False
             return c
         return None
+
+    def interact(self, player, creature_id):
+        """Temporarily befriend a nearby creature and return a response payload."""
+        creature = self.creatures.get(str(creature_id))
+        if not creature or not creature.alive or creature.drowned:
+            return None
+        dx = creature.x - player.x
+        dy = creature.y - player.y
+        dz = creature.z - player.z
+        if dx * dx + dy * dy + dz * dz > 25.0:
+            return None
+
+        rabbit_name, wolf_name = BIOME_SPECIES.get(creature.biome, BIOME_SPECIES[0])
+        if creature.type == "guardian":
+            species_name = GUARDIAN_SPECIES.get(creature.biome, GUARDIAN_SPECIES[0])
+        else:
+            species_name = wolf_name if creature.type == "wolf" else rabbit_name
+        hostile = creature.type == "wolf" and creature.state in ("aggressive", "hunting")
+        if hostile:
+            return {
+                "id": creature.id,
+                "accepted": False,
+                "name": species_name,
+                "message": "La créature protège son territoire et refuse votre approche.",
+            }
+
+        if creature.type == "guardian":
+            creature.state = "blessing"
+            creature.state_timer = 5.0
+            return {
+                "id": creature.id,
+                "accepted": True,
+                "name": species_name,
+                "message": "La sentinelle reconnaît votre résonance et illumine le vestige.",
+            }
+
+        creature.command = "follow"
+        creature.command_target = player.id
+        creature.command_params = {"distance": 2.4 if creature.type == "rabbit" else 3.2}
+        creature.command_timer = 14.0 if creature.type == "rabbit" else 8.0
+        creature.state = "curious"
+        return {
+            "id": creature.id,
+            "accepted": True,
+            "name": species_name,
+            "message": "Un lien arcanique se forme : la créature vous suivra quelque temps.",
+        }
 
     def set_command_radius(self, center_x, center_z, radius, command,
                            target=None, params=None, duration=30.0):
@@ -183,6 +337,68 @@ class CreatureManager:
                 count += 1
         return count
 
+    def resonate(self, player, radius=28.0):
+        """Make nearby wildlife visibly respond to a player's relic pulse."""
+        result = {"guardians": 0, "passive": 0, "predators": 0}
+        radius_sq = radius * radius
+        for creature in self.creatures.values():
+            if not creature.alive or creature.drowned:
+                continue
+            dx = creature.x - player.x
+            dz = creature.z - player.z
+            if dx * dx + dz * dz > radius_sq:
+                continue
+            if creature.type == "guardian":
+                creature.state = "blessing"
+                creature.state_timer = max(creature.state_timer, 6.0)
+                result["guardians"] += 1
+            elif creature.type == "wolf":
+                creature.command = "scatter"
+                creature.command_target = None
+                creature.command_params = {}
+                creature.command_timer = 4.5
+                creature.state = "fleeing"
+                result["predators"] += 1
+            else:
+                creature.command = "follow"
+                creature.command_target = player.id
+                creature.command_params = {"distance": 3.0}
+                creature.command_timer = 8.0
+                creature.state = "curious"
+                result["passive"] += 1
+        return result
+
+    def awaken_secret(self, player, biome, radius=34.0):
+        """Make the local ecosystem acknowledge a newly awakened biome secret."""
+        result = {"guardians": 0, "passive": 0, "predators": 0}
+        radius_sq = radius * radius
+        for creature in self.creatures.values():
+            if not creature.alive or creature.drowned or creature.biome != int(biome):
+                continue
+            dx = creature.x - player.x
+            dz = creature.z - player.z
+            if dx * dx + dz * dz > radius_sq:
+                continue
+            if creature.type == "guardian":
+                creature.state = "blessing"
+                creature.state_timer = max(creature.state_timer, 8.0)
+                result["guardians"] += 1
+            elif creature.type == "wolf":
+                creature.command = "watch"
+                creature.command_target = player.id
+                creature.command_params = {"distance": 8.5}
+                creature.command_timer = 10.0
+                creature.state = "watching"
+                result["predators"] += 1
+            else:
+                creature.command = "gather"
+                creature.command_target = (player.x, player.y, player.z)
+                creature.command_params = {"distance": 4.2}
+                creature.command_timer = 12.0
+                creature.state = "enchanted"
+                result["passive"] += 1
+        return result
+
     def _execute_command(self, c, dt):
         """Execute bot-issued command for this creature."""
         if c.command == "move_to":
@@ -194,7 +410,7 @@ class CreatureManager:
             dz = tz - c.z
             dist = math.sqrt(dx * dx + dz * dz)
             if dist > 0.5:
-                speed = RABBIT_SPEED * 1.5
+                speed = c.speed * 1.5
                 c.vx = (dx / dist) * speed
                 c.vz = (dz / dist) * speed
                 c.yaw = math.atan2(-dx, -dz)
@@ -217,7 +433,7 @@ class CreatureManager:
             dz = tz - c.z
             dist = math.sqrt(dx * dx + dz * dz)
             if dist > 0.5:
-                speed = RABBIT_SPEED * 1.8
+                speed = c.speed * 1.8
                 c.vx = (dx / dist) * speed
                 c.vz = (dz / dist) * speed
                 c.yaw = math.atan2(-dx, -dz)
@@ -241,7 +457,7 @@ class CreatureManager:
             dist = math.sqrt(dx * dx + dz * dz)
             follow_dist = c.command_params.get("distance", 3.0)
             if dist > follow_dist:
-                speed = RABBIT_SPEED * 1.5
+                speed = c.speed * 1.5
                 c.vx = (dx / dist) * speed
                 c.vz = (dz / dist) * speed
                 c.yaw = math.atan2(-dx, -dz)
@@ -256,9 +472,53 @@ class CreatureManager:
             if c.state != "fleeing":
                 c.yaw = random.random() * math.pi * 2
                 c.state = "fleeing"
-            speed = RABBIT_SPEED * 2.0
+            speed = c.speed * 2.0
             c.vx = -math.sin(c.yaw) * speed
             c.vz = -math.cos(c.yaw) * speed
+
+        elif c.command == "gather":
+            if not c.command_target or not isinstance(c.command_target, tuple):
+                c.command = None
+                return
+            tx, _, tz = c.command_target
+            dx = tx - c.x
+            dz = tz - c.z
+            dist = math.sqrt(dx * dx + dz * dz)
+            gather_dist = float(c.command_params.get("distance", 4.2))
+            if dist > gather_dist and dist > 0.01:
+                speed = c.speed * 1.15
+                c.vx = (dx / dist) * speed
+                c.vz = (dz / dist) * speed
+                c.yaw = math.atan2(-dx, -dz)
+            else:
+                c.vx *= 0.55
+                c.vz *= 0.55
+                if dist > 0.01:
+                    c.yaw = math.atan2(-dx, -dz)
+            c.state = "enchanted"
+
+        elif c.command == "watch":
+            player = self.network.players.get(c.command_target)
+            if not player:
+                c.command = None
+                return
+            dx = player.x - c.x
+            dz = player.z - c.z
+            dist = math.sqrt(dx * dx + dz * dz)
+            watch_dist = float(c.command_params.get("distance", 8.5))
+            if dist > watch_dist + 1.5 and dist > 0.01:
+                c.vx = (dx / dist) * c.speed * 0.72
+                c.vz = (dz / dist) * c.speed * 0.72
+            elif dist < watch_dist - 1.5 and dist > 0.01:
+                c.vx = -(dx / dist) * c.speed * 0.9
+                c.vz = -(dz / dist) * c.speed * 0.9
+            else:
+                side = -1.0 if (hash(c.id) & 1) else 1.0
+                c.vx = -(dz / max(0.01, dist)) * c.speed * 0.28 * side
+                c.vz = (dx / max(0.01, dist)) * c.speed * 0.28 * side
+            if dist > 0.01:
+                c.yaw = math.atan2(-dx, -dz)
+            c.state = "watching"
 
     def get_creature_at(self, x, y, z, radius=0.8):
         """Find creature near position (for projectile hit detection)."""
@@ -348,9 +608,7 @@ class CreatureManager:
         # Check for nearby wolves -> flee (higher priority than player flee)
         wolf_flee_range = 12.0
         wolf_flee_dx, wolf_flee_dz = 0.0, 0.0
-        for other in self.creatures.values():
-            if other.type != "wolf" or not other.alive or other.drowned:
-                continue
+        for other in self._nearby_creatures(c, wolf_flee_range, "wolf"):
             wdx = c.x - other.x
             wdz = c.z - other.z
             wdist_sq = wdx * wdx + wdz * wdz
@@ -498,34 +756,98 @@ class CreatureManager:
 
         c.state_timer -= dt
         if c.state_timer <= 0:
-            if c.state in ("idle", "fleeing"):
-                r = random.random()
-                if r < 0.70:
-                    c.state = "walking"
-                    c.yaw = random.random() * math.pi * 2
-                    c.state_timer = random.uniform(2.0, 5.0)
-                elif r < 0.85 and c.grounded:
-                    c.state = "jumping"
-                    c.state_timer = 0.6
-                    c.vy = 3.5
-                    c.yaw += random.uniform(-0.5, 0.5)
+            world_time = float(getattr(self.world, "world_time", 0.5)) % 1.0
+            night = world_time < 0.20 or world_time >= 0.82
+            neighbours = list(self._nearby_creatures(c, 7.0, "rabbit"))
+            social_target = min(
+                neighbours,
+                key=lambda other: (other.x - c.x) ** 2 + (other.z - c.z) ** 2,
+                default=None,
+            )
+            echo_player = None
+            echo_distance = 14.0 * 14.0
+            for player in players.values():
+                if getattr(player, "is_bot", False) or getattr(player, "is_dead", False):
+                    continue
+                if getattr(player, "secret_echoes", 0) < 1:
+                    continue
+                distance_sq = (player.x - c.x) ** 2 + (player.z - c.z) ** 2
+                if distance_sq < echo_distance:
+                    echo_player = player
+                    echo_distance = distance_sq
+
+            roll = random.random()
+            if night and roll < 0.42:
+                c.state = "resting"
+                c.state_timer = random.uniform(4.0, 8.0)
+            elif social_target and roll < (0.68 if night else 0.25):
+                c.state = "socializing"
+                c.social_target_id = social_target.id
+                c.state_timer = random.uniform(2.5, 4.5)
+            elif echo_player and roll < (0.82 if night else 0.40):
+                c.state = "curious"
+                c.interest_target_id = echo_player.id
+                c.state_timer = random.uniform(3.0, 5.0)
+            elif not night and roll < 0.64:
+                c.state = "grazing"
+                c.state_timer = random.uniform(2.8, 5.5)
+            elif roll < 0.90:
+                c.state = "walking"
+                home_dx = c.home_x - c.x
+                home_dz = c.home_z - c.z
+                if home_dx * home_dx + home_dz * home_dz > 18.0 * 18.0:
+                    c.yaw = math.atan2(-home_dx, -home_dz) + random.uniform(-0.35, 0.35)
                 else:
-                    c.state = "idle"
-                    c.state_timer = random.uniform(2.0, 4.0)
-            elif c.state == "walking":
-                c.state = "idle"
+                    c.yaw = random.random() * math.pi * 2
                 c.state_timer = random.uniform(2.0, 5.0)
-            elif c.state == "jumping":
+            elif c.grounded:
+                c.state = "jumping"
+                c.state_timer = 0.6
+                c.vy = 3.5
+                c.yaw += random.uniform(-0.5, 0.5)
+            else:
                 c.state = "idle"
                 c.state_timer = random.uniform(2.0, 4.0)
 
-        # Movement
         if c.state == "walking" and c.grounded:
             c.vx = -math.sin(c.yaw) * RABBIT_SPEED
             c.vz = -math.cos(c.yaw) * RABBIT_SPEED
-        elif c.state == "idle":
-            c.vx *= 0.85
-            c.vz *= 0.85
+        elif c.state == "socializing":
+            target = self.creatures.get(c.social_target_id)
+            if target and target.alive and not target.drowned:
+                dx = target.x - c.x
+                dz = target.z - c.z
+                distance = math.sqrt(dx * dx + dz * dz)
+                if distance > 1.55:
+                    c.vx = (dx / distance) * RABBIT_SPEED * 0.48
+                    c.vz = (dz / distance) * RABBIT_SPEED * 0.48
+                else:
+                    c.vx *= 0.65
+                    c.vz *= 0.65
+                if distance > 0.01:
+                    c.yaw = math.atan2(-dx, -dz)
+            else:
+                c.state_timer = 0.0
+        elif c.state == "curious":
+            target = players.get(c.interest_target_id)
+            if target:
+                dx = target.x - c.x
+                dz = target.z - c.z
+                distance = math.sqrt(dx * dx + dz * dz)
+                if distance > 9.0:
+                    c.vx = (dx / distance) * RABBIT_SPEED * 0.55
+                    c.vz = (dz / distance) * RABBIT_SPEED * 0.55
+                else:
+                    c.vx *= 0.62
+                    c.vz *= 0.62
+                if distance > 0.01:
+                    c.yaw = math.atan2(-dx, -dz)
+            else:
+                c.state_timer = 0.0
+        elif c.state in ("idle", "resting", "grazing"):
+            damping = 0.72 if c.state == "resting" else 0.82
+            c.vx *= damping
+            c.vz *= damping
 
     # ---- Physics ----
 
@@ -676,9 +998,100 @@ class CreatureManager:
 
     # ---- Wolf AI ----
 
+    def _update_guardian_ai(self, c, dt):
+        """Keep monument guardians hovering in a slow orbit and facing visitors."""
+        c.orbit_phase = (c.orbit_phase + dt * 0.28) % (math.pi * 2)
+        c.state_timer = max(0.0, c.state_timer - dt)
+        nearest = None
+        nearest_dist = 12.0
+        for player in self.network.players.values():
+            if getattr(player, "is_bot", False) or getattr(player, "is_dead", False):
+                continue
+            dx = player.x - c.x
+            dz = player.z - c.z
+            distance = math.sqrt(dx * dx + dz * dz)
+            if distance < nearest_dist:
+                nearest = player
+                nearest_dist = distance
+
+        if c.state_timer > 0 and c.state == "blessing":
+            radius = 1.0
+        else:
+            c.state = "watching" if nearest else "guarding"
+            radius = 1.8
+        target_x = c.anchor_x + math.cos(c.orbit_phase) * radius
+        target_z = c.anchor_z + math.sin(c.orbit_phase) * radius
+        c.x += (target_x - c.x) * min(1.0, dt * 1.8)
+        c.z += (target_z - c.z) * min(1.0, dt * 1.8)
+        c.y = c.anchor_y + 0.65 + math.sin(c.orbit_phase * 2.2) * 0.22
+        if nearest:
+            c.yaw = math.atan2(-(nearest.x - c.x), -(nearest.z - c.z))
+        else:
+            c.yaw = -c.orbit_phase + math.pi / 2
+
+    # ---- Guardian spawning ----
+
+    async def _try_spawn_guardian(self, players):
+        """Awaken one sentinel when a player reaches an unguarded major landmark."""
+        guardian_count = sum(
+            1 for creature in self.creatures.values()
+            if creature.type == "guardian" and creature.alive
+        )
+        if guardian_count >= 2:
+            return
+        for player in players.values():
+            if getattr(player, "is_bot", False) or getattr(player, "is_dead", False):
+                continue
+            cx, cz = player.get_chunk_pos()
+            key = (cx, cz)
+            if key in self.guarded_chunks:
+                continue
+            chunk = self.world.get_chunk(cx, cz)
+            magic_count = sum(chunk.blocks.count(block) for block in (
+                BLOCK_RUNE_STONE, BLOCK_ARCANE_CRYSTAL, BLOCK_OBSIDIAN,
+                BLOCK_MOONSTONE, BLOCK_LUMINOUS_BRICK,
+            ))
+            if magic_count < 18:
+                continue
+
+            candidates = ((8, 8), (4, 8), (12, 8), (8, 4), (8, 12))
+            spawn_options = []
+            for lx, lz in candidates:
+                wx = cx * CHUNK_WIDTH + lx
+                wz = cz * CHUNK_DEPTH + lz
+                spawn_options.append((self.world.find_build_y(wx, wz), wx, wz))
+            sy, sx, sz = min(spawn_options)
+            guardian = Creature(
+                sx + 0.5, sy + 0.4, sz + 0.5,
+                creature_type="guardian",
+                biome=self.world.get_biome(sx, sz),
+            )
+            guardian.home_chunk = key
+            guardian.anchor_x = guardian.x
+            guardian.anchor_y = guardian.y
+            guardian.anchor_z = guardian.z
+            guardian.state = "guarding"
+            self.creatures[guardian.id] = guardian
+            self.guarded_chunks.add(key)
+            logger.info("Awakened guardian %s at landmark chunk %s", guardian.id, key)
+            await self.network.broadcast({
+                "type": "creature_spawn",
+                **guardian.to_spawn_dict(),
+            })
+            return
+
     async def _update_wolf_ai(self, c, dt):
         """Wolf state machine: hunting rabbits, eating, attacking nearby players, roaming."""
         c.attack_cooldown = max(0, c.attack_cooldown - dt)
+        if c.command is not None:
+            c.command_timer -= dt
+            if c.command_timer <= 0:
+                c.command = None
+                c.command_target = None
+                c.command_params = {}
+            else:
+                self._execute_command(c, dt)
+                return
         players = self.network.players
 
         # Priority 1: Check for nearby players -> aggressive
@@ -731,9 +1144,7 @@ class CreatureManager:
         # Priority 2: Hunt rabbits
         nearest_rabbit = None
         nearest_rabbit_dist = WOLF_RABBIT_HUNT_RANGE
-        for other in self.creatures.values():
-            if other.type != "rabbit" or not other.alive or other.drowned:
-                continue
+        for other in self._nearby_creatures(c, WOLF_RABBIT_HUNT_RANGE, "rabbit"):
             dx = other.x - c.x
             dz = other.z - c.z
             dist = math.sqrt(dx * dx + dz * dz)
@@ -774,19 +1185,38 @@ class CreatureManager:
                     c.vy = 8.5
             return
 
-        # No targets: roam constantly (wolves never idle for long)
+        # No target: a pack alternates patrol, observation, rest and night calls.
         c.state_timer -= dt
         if c.state_timer <= 0:
-            c.state = "walking"
-            c.yaw = random.random() * math.pi * 2
-            c.state_timer = random.uniform(3.0, 8.0)
+            world_time = float(getattr(self.world, "world_time", 0.5)) % 1.0
+            night = world_time < 0.20 or world_time >= 0.82
+            roll = random.random()
+            if night and roll < 0.24:
+                c.state = "howling"
+                c.state_timer = random.uniform(2.2, 3.8)
+            elif not night and roll < 0.20:
+                c.state = "resting"
+                c.state_timer = random.uniform(3.5, 6.5)
+            else:
+                c.state = "patrolling"
+                c.state_timer = random.uniform(3.0, 8.0)
+                pack = min(
+                    self._nearby_creatures(c, 14.0, "wolf"),
+                    key=lambda other: (other.x - c.x) ** 2 + (other.z - c.z) ** 2,
+                    default=None,
+                )
+                if pack and (pack.x - c.x) ** 2 + (pack.z - c.z) ** 2 > 36.0:
+                    c.yaw = math.atan2(-(pack.x - c.x), -(pack.z - c.z)) + random.uniform(-0.45, 0.45)
+                else:
+                    c.yaw = random.random() * math.pi * 2
 
-        if c.state == "walking" and c.grounded:
+        if c.state == "patrolling" and c.grounded:
             c.vx = -math.sin(c.yaw) * WOLF_SPEED * 0.6
             c.vz = -math.cos(c.yaw) * WOLF_SPEED * 0.6
         else:
-            c.vx *= 0.9
-            c.vz *= 0.9
+            damping = 0.68 if c.state == "resting" else 0.84
+            c.vx *= damping
+            c.vz *= damping
 
     async def _wolf_melee_player(self, wolf, player):
         """Wolf deals melee damage to a player."""
@@ -841,27 +1271,33 @@ class CreatureManager:
         sz = int(avg_z + math.sin(angle) * dist)
         sy = self.world.find_spawn_y(sx, sz)
 
-        wolf = Creature(sx, sy, sz, creature_type="wolf")
+        wolf = Creature(sx, sy, sz, creature_type="wolf", biome=self.world.get_biome(sx, sz))
         self.creatures[wolf.id] = wolf
         logger.info(f"Spawned wolf {wolf.id} at ({sx}, {sy}, {sz}) — {rabbit_count} rabbits alive")
 
         await self.network.broadcast({
             "type": "creature_spawn",
-            **wolf.to_dict(),
+            **wolf.to_spawn_dict(),
         })
 
     # ---- Spawning ----
 
     async def _try_spawn(self, players):
         """Spawn rabbits on grass near players."""
-        if len(self.creatures) >= CREATURE_MAX_PER_AREA:
-            return
-
         player_list = [
             p for p in players.values()
             if not getattr(p, "is_bot", False) and not getattr(p, "is_dead", False)
         ]
         if not player_list:
+            return
+        passive_count = sum(
+            1 for creature in self.creatures.values()
+            if creature.type == "rabbit" and creature.alive and not creature.drowned
+        )
+        # A shared world should not feel emptier with friends, but the cap grows
+        # slowly and remains bounded for modest servers.
+        passive_cap = self._passive_cap(len(player_list))
+        if passive_count >= passive_cap:
             return
 
         target = random.choice(player_list)
@@ -876,13 +1312,13 @@ class CreatureManager:
         if surface != BLOCK_GRASS:
             return
 
-        creature = Creature(sx, sy, sz)
+        creature = Creature(sx, sy, sz, biome=self.world.get_biome(sx, sz))
         self.creatures[creature.id] = creature
         logger.info(f"Spawned rabbit {creature.id} at ({sx}, {sy}, {sz})")
 
         await self.network.broadcast({
             "type": "creature_spawn",
-            **creature.to_dict(),
+            **creature.to_spawn_dict(),
         })
 
     async def _despawn_distant(self, players):

@@ -11,6 +11,9 @@ class Chunk:
         # Flat array: index = x + z * WIDTH + y * WIDTH * DEPTH
         self.blocks = bytearray(CHUNK_WIDTH * CHUNK_DEPTH * CHUNK_HEIGHT)
         self.metadata = bytearray(CHUNK_WIDTH * CHUNK_DEPTH * CHUNK_HEIGHT)
+        # One biome byte per X/Z column. Biomes are deterministic and are
+        # recomputed for legacy persisted chunks when they are loaded.
+        self.biomes = bytearray(CHUNK_WIDTH * CHUNK_DEPTH)
         self.modified = False
 
     @staticmethod
@@ -49,4 +52,17 @@ class Chunk:
             "cz": self.cz,
             "blocks": base64.b64encode(self.blocks).decode("ascii"),
             "metadata": base64.b64encode(self.metadata).decode("ascii"),
+            "biomes": base64.b64encode(self.biomes).decode("ascii"),
         }
+
+    @classmethod
+    def from_bytes(cls, cx, cz, blocks, metadata):
+        """Restore a chunk from validated raw block and metadata buffers."""
+        expected = CHUNK_WIDTH * CHUNK_DEPTH * CHUNK_HEIGHT
+        if len(blocks) != expected or len(metadata) != expected:
+            raise ValueError("Invalid persisted chunk payload length")
+        chunk = cls(cx, cz)
+        chunk.blocks[:] = blocks
+        chunk.metadata[:] = metadata
+        chunk.modified = False
+        return chunk

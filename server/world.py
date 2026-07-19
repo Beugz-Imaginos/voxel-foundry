@@ -10,15 +10,18 @@ from server.config import (
 )
 from server.chunk import Chunk
 from server.terrain import TerrainGenerator
+from server.config import MAX_LOADED_CHUNKS
 
 # Thread pool for offloading CPU-bound chunk generation
 _chunk_executor = ThreadPoolExecutor(max_workers=4)
 
 
 class World:
-    def __init__(self, seed):
+    def __init__(self, seed, storage=None):
         self.chunks = {}  # (cx, cz) -> Chunk
-        self.generator = TerrainGenerator(seed)
+        self.storage = storage
+        self.seed = storage.initialize_world(seed) if storage else seed
+        self.generator = TerrainGenerator(self.seed)
         self._generating = set()  # chunks currently being generated
 
         # Day/night cycle
@@ -35,16 +38,21 @@ class World:
 
     def _generate_chunk_sync(self, cx, cz):
         """Generate a chunk synchronously (called from thread pool)."""
+        if self.storage:
+            persisted = self.storage.load_chunk(cx, cz)
+            if persisted is not None:
+                self.generator.populate_chunk_biomes(persisted)
+                return persisted
         chunk = Chunk(cx, cz)
         self.generator.generate_chunk(chunk)
+        chunk.modified = False
         return chunk
 
     def get_chunk(self, cx, cz):
         """Get or generate chunk at (cx, cz) — synchronous."""
         key = (cx, cz)
         if key not in self.chunks:
-            chunk = Chunk(cx, cz)
-            self.generator.generate_chunk(chunk)
+            chunk = self._generate_chunk_sync(cx, cz)
             self.chunks[key] = chunk
         return self.chunks[key]
 
@@ -158,6 +166,10 @@ class World:
         """Convert world position to chunk coordinates."""
         return math.floor(x / CHUNK_WIDTH), math.floor(z / CHUNK_DEPTH)
 
+    def get_biome(self, wx, wz):
+        """Return the deterministic biome at a world X/Z coordinate."""
+        return self.generator._get_biome(int(math.floor(wx)), int(math.floor(wz)))
+
     def find_spawn_y(self, wx, wz):
         """Find the Y coordinate to spawn a player at world (wx, wz)."""
         for y in range(CHUNK_HEIGHT - 1, -1, -1):
@@ -165,3 +177,35 @@ class World:
             if block != 0 and block != 6:  # not air and not water
                 return y + 1
         return CHUNK_HEIGHT // 2
+
+    def find_build_y(self, wx, wz):
+        """Find the main terrain surface, ignoring trees and sky islands."""
+        ignored = {0, 4, 6, 7}  # air, wood, water, leaves
+        for y in range(78, 0, -1):
+            if self.get_block(wx, y, wz) not in ignored:
+                return y + 1
+        return self.find_spawn_y(wx, wz)
+
+    def flush_dirty(self):
+        if not self.storage:
+            return 0
+        dirty = [chunk for chunk in self.chunks.values() if chunk.modified]
+        saved = self.storage.save_chunks(dirty)
+        for chunk in dirty:
+            chunk.modified = False
+        return saved
+
+    def evict_unpinned(self, pinned):
+        """Bound server memory while preserving every chunk in an active view."""
+        if len(self.chunks) <= MAX_LOADED_CHUNKS:
+            return 0
+        candidates = [key for key in self.chunks if key not in pinned]
+        excess = len(self.chunks) - MAX_LOADED_CHUNKS
+        removed = 0
+        for key in candidates[:excess]:
+            chunk = self.chunks[key]
+            if chunk.modified and self.storage:
+                self.storage.save_chunks([chunk])
+            del self.chunks[key]
+            removed += 1
+        return removed

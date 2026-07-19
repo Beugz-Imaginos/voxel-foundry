@@ -40,6 +40,12 @@ def _env_int(key, default):
         return default
     return int(val)
 
+def _env_float(key, default):
+    val = os.environ.get(key)
+    if val is None:
+        return default
+    return float(val)
+
 # Chunk dimensions
 CHUNK_WIDTH = 16   # X
 CHUNK_DEPTH = 16   # Z
@@ -50,6 +56,8 @@ SEA_LEVEL = 32
 TERRAIN_BASE = 44
 TERRAIN_AMPLITUDE = 28
 VIEW_RADIUS = 8  # chunks in each direction
+INITIAL_VIEW_RADIUS = _env_int("INITIAL_VIEW_RADIUS", 2)
+MAX_LOADED_CHUNKS = _env_int("MAX_LOADED_CHUNKS", 2000)
 
 # Block type IDs (0 = air)
 BLOCK_AIR = 0
@@ -62,12 +70,21 @@ BLOCK_WATER = 6
 BLOCK_LEAVES = 7
 BLOCK_COBBLESTONE = 8
 BLOCK_DIAMOND = 9
+BLOCK_RUNE_STONE = 10
+BLOCK_ARCANE_CRYSTAL = 11
+BLOCK_OBSIDIAN = 12
+BLOCK_DARK_WOOD = 13
+BLOCK_MOONSTONE = 14
+BLOCK_LUMINOUS_BRICK = 15
 
 BLOCK_NAMES = {
     0: "air", 1: "grass", 2: "dirt", 3: "stone",
     4: "wood", 5: "sand", 6: "water", 7: "leaves", 8: "cobblestone",
-    9: "diamond",
+    9: "diamond", 10: "rune stone", 11: "arcane crystal", 12: "obsidian",
+    13: "dark wood", 14: "moonstone", 15: "luminous brick",
 }
+
+PLACEABLE_BLOCK_IDS = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15})
 
 # Metadata bit flags
 META_BLOOD = 0x10  # bit 4: blood stain on block surface
@@ -83,7 +100,27 @@ DIAMOND_MAX_Y = 20
 HOST = "0.0.0.0"
 PORT = 5000
 MAX_PLAYERS = 5
-WORLD_SEED = 42
+WORLD_SEED = _env_int("WORLD_SEED", 42)
+SPAWN_X = _env_int("SPAWN_X", 8)
+SPAWN_Z = _env_int("SPAWN_Z", 8)
+PROTOCOL_VERSION = 2
+
+# Persistence / public access
+DATA_DIR = os.path.abspath(_env(
+    "DATA_DIR",
+    os.path.join(os.path.dirname(__file__), "..", "data"),
+))
+WORLD_DB_PATH = os.path.join(DATA_DIR, "world.sqlite3")
+SAVE_INTERVAL = float(_env("SAVE_INTERVAL", "5"))
+BACKUP_INTERVAL = _env_int("BACKUP_INTERVAL", 1800)
+BACKUP_KEEP = _env_int("BACKUP_KEEP", 48)
+FRIEND_ACCESS_CODE = _env("FRIEND_ACCESS_CODE", "")
+WORLD_COORD_LIMIT = _env_int("WORLD_COORD_LIMIT", 100000)
+
+# Network limits (per connection)
+MAX_MOVES_PER_SECOND = _env_int("MAX_MOVES_PER_SECOND", 20)
+MAX_BLOCK_OPS_PER_SECOND = _env_int("MAX_BLOCK_OPS_PER_SECOND", 20)
+MAX_CHAT_PER_10_SECONDS = _env_int("MAX_CHAT_PER_10_SECONDS", 5)
 
 # Player physics
 PLAYER_SPEED = 5.0
@@ -119,6 +156,14 @@ BOT_MIN_DISTANCE = 2.0        # minimum distance from players
 
 # Building
 BOT_BUILD_INTERVAL = 0.05     # seconds between placing blocks (20 blocks/sec)
+BOT_MAX_BLOCKS_PER_JOB = _env_int("BOT_MAX_BLOCKS_PER_JOB", 5000)
+BOT_PREVIEW_TTL = _env_int("BOT_PREVIEW_TTL", 120)
+BOT_UNDO_TTL = _env_int("BOT_UNDO_TTL", 600)
+AI_PROVIDER_ORDER = [
+    item.strip().lower()
+    for item in _env("AI_PROVIDER_ORDER", "ollama,openai").split(",")
+    if item.strip()
+]
 
 # Memory
 BOT_MEMORY_MAX_MESSAGES = 50
@@ -162,7 +207,7 @@ RABBIT_HP = 10
 
 # Wolf creature
 WOLF_MAX = _env_int("MAX_WOLVES", 2)           # max wolves alive at once
-WOLF_SPAWN_RABBIT_THRESHOLD = 20               # rabbits needed to trigger wolf spawn
+WOLF_SPAWN_RABBIT_THRESHOLD = _env_int("WOLF_SPAWN_RABBIT_THRESHOLD", 5)
 WOLF_SPEED = 2.2                               # slightly faster than rabbit
 WOLF_HP = 30
 WOLF_DAMAGE = 10                               # melee damage to player
@@ -171,6 +216,12 @@ WOLF_DETECT_RANGE = 4.0                        # player detection range
 WOLF_RABBIT_HUNT_RANGE = 20.0                  # rabbit detection range
 WOLF_EAT_DURATION = 5.0                        # seconds spent eating killed prey
 WOLF_ATTACK_COOLDOWN = 1.5                     # seconds between melee attacks
+
+# === Rare world events ===
+WORLD_EVENTS_ENABLED = _env_bool("WORLD_EVENTS_ENABLED", True)
+WORLD_EVENT_INTERVAL_MIN = _env_float("WORLD_EVENT_INTERVAL_MIN", 48.0)
+WORLD_EVENT_INTERVAL_MAX = _env_float("WORLD_EVENT_INTERVAL_MAX", 76.0)
+WORLD_EVENT_DURATION = _env_float("WORLD_EVENT_DURATION", 95.0)
 
 # === Bot Voice (edge-tts) ===
 BOT_VOICE_ENABLED = _env_bool("BOT_VOICE_ENABLED", False)

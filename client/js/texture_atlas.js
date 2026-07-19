@@ -1,6 +1,7 @@
 /**
- * Procedural texture atlas generator.
- * Creates Minecraft-style 16x16 pixel art textures for each block type.
+ * Hybrid texture atlas generator.
+ * Natural blocks and the six fantasy materials start with deterministic
+ * procedural fallbacks, then upgrade asynchronously from production sheets.
  *
  * Atlas layout: rows = block IDs (1-8), columns = top(0), side(1), bottom(2).
  * Canvas is padded to power-of-two (64x256) for WebGL compatibility.
@@ -13,6 +14,23 @@ import * as THREE from 'three';
 const TILE = 16;
 const TEX_W = 80;   // 5 columns: top, side, bottom, top_v2, side_v2
 const TEX_H = 256;
+const ATLAS_SCALE = 4;
+const RASTER_TILE = TILE * ATLAS_SCALE;
+
+export const FANTASY_MATERIAL_SHEET_URL = '/assets/fantasy-materials-sheet.png';
+export const FANTASY_MATERIAL_ROWS = Object.freeze([10, 11, 12, 13, 14, 15]);
+export const NATURAL_MATERIAL_SHEET_URL = '/assets/natural-materials-sheet-v2.png';
+
+// 4x2 sheet order: grass top, grass side, earth, stone,
+// wood top, bark side, sand and leaves.
+const NATURAL_MATERIAL_ROWS = Object.freeze([
+    Object.freeze({ atlasRow: 1, faces: Object.freeze([0, 1, 2]) }),
+    Object.freeze({ atlasRow: 2, faces: Object.freeze([2, 2, 2]) }),
+    Object.freeze({ atlasRow: 3, faces: Object.freeze([3, 3, 3]) }),
+    Object.freeze({ atlasRow: 4, faces: Object.freeze([4, 5, 4]) }),
+    Object.freeze({ atlasRow: 5, faces: Object.freeze([6, 6, 6]) }),
+    Object.freeze({ atlasRow: 7, faces: Object.freeze([7, 7, 7]) }),
+]);
 
 export const UV_TILE_W = TILE / TEX_W;
 export const UV_TILE_H = TILE / TEX_H;
@@ -77,6 +95,126 @@ export const UV_GRASS_BLADES = {
     u: 0,
     v: 1.0 - (1 * TILE) / TEX_H,
 };
+
+const VEGETATION_TYPES = 8;
+const VEGETATION_SCALE = 8;
+const VEGETATION_RASTER_TILE = TILE * VEGETATION_SCALE;
+
+export const FANTASY_FLORA_SHEET_URL = '/assets/fantasy-flora-sheet.png';
+
+export function getVegetationUV(type) {
+    const index = Math.max(0, Math.min(VEGETATION_TYPES - 1, type | 0));
+    return { u: index / VEGETATION_TYPES, v: 0, w: 1 / VEGETATION_TYPES, h: 1 };
+}
+
+/** Pixel-art flora sheet: grass, fern, bluebell, sunbloom, reed,
+ * mushroom, dry shrub and arcane heather. */
+export function createVegetationAtlas(onFantasyFloraReady = null) {
+    const sourceCanvas = document.createElement('canvas');
+    sourceCanvas.width = TILE * VEGETATION_TYPES;
+    sourceCanvas.height = TILE;
+    const ctx = sourceCanvas.getContext('2d');
+    ctx.clearRect(0, 0, sourceCanvas.width, sourceCanvas.height);
+    ctx.imageSmoothingEnabled = false;
+
+    const rect = (tile, x, y, w, h, color) => {
+        ctx.fillStyle = color;
+        ctx.fillRect(tile * TILE + x, y, w, h);
+    };
+    const stem = (tile, color, accent) => {
+        rect(tile, 7, 5, 2, 11, color);
+        rect(tile, 4, 9, 3, 2, color);
+        rect(tile, 9, 7, 3, 2, accent);
+        rect(tile, 2, 12, 5, 2, accent);
+        rect(tile, 9, 11, 5, 2, color);
+    };
+
+    stem(0, '#4f9f3b', '#7dcc52');
+    rect(0, 6, 2, 2, 5, '#88d85a'); rect(0, 10, 5, 2, 1, '#9be86b');
+
+    stem(1, '#276f45', '#4ea466');
+    rect(1, 3, 5, 4, 2, '#3f9258'); rect(1, 9, 3, 4, 2, '#5ab06e');
+    rect(1, 2, 8, 5, 2, '#347f50'); rect(1, 9, 7, 5, 2, '#489c60');
+
+    stem(2, '#367c50', '#55a868');
+    rect(2, 5, 2, 3, 3, '#8ee7ff'); rect(2, 8, 1, 4, 3, '#5cb9ff');
+    rect(2, 7, 1, 2, 2, '#f4f6ff');
+
+    stem(3, '#577f3d', '#82a84b');
+    rect(3, 5, 2, 3, 3, '#ffd56e'); rect(3, 8, 1, 4, 3, '#ff9f43');
+    rect(3, 7, 1, 2, 2, '#fff2a8');
+
+    rect(4, 5, 2, 2, 14, '#719956'); rect(4, 9, 0, 2, 16, '#84aa61');
+    rect(4, 12, 4, 2, 12, '#63894c'); rect(4, 4, 1, 4, 4, '#c99445');
+    rect(4, 8, 0, 4, 4, '#d5a554'); rect(4, 11, 3, 4, 4, '#b97d37');
+
+    rect(5, 7, 8, 2, 8, '#e7d4b7'); rect(5, 5, 5, 6, 4, '#9b55d8');
+    rect(5, 4, 7, 8, 2, '#6c2f9d'); rect(5, 7, 5, 1, 1, '#ffd9ff');
+
+    rect(6, 7, 6, 2, 10, '#8d6438'); rect(6, 3, 8, 5, 2, '#aa7a40');
+    rect(6, 9, 9, 5, 2, '#76502e'); rect(6, 1, 12, 6, 2, '#c08d4b');
+
+    stem(7, '#3f7555', '#5a9970');
+    rect(7, 3, 5, 4, 3, '#a66ce7'); rect(7, 9, 3, 4, 4, '#7be3e8');
+    rect(7, 2, 10, 4, 3, '#c780ff'); rect(7, 10, 9, 5, 3, '#8d5bd1');
+
+    const canvas = document.createElement('canvas');
+    canvas.width = sourceCanvas.width * VEGETATION_SCALE;
+    canvas.height = sourceCanvas.height * VEGETATION_SCALE;
+    const rasterContext = canvas.getContext('2d');
+    rasterContext.imageSmoothingEnabled = false;
+    rasterContext.drawImage(sourceCanvas, 0, 0, canvas.width, canvas.height);
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.magFilter = THREE.NearestFilter;
+    texture.minFilter = THREE.NearestFilter;
+    texture.anisotropy = 4;
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.needsUpdate = true;
+    texture.userData.fantasyFloraReady = false;
+    texture.userData.fantasyFloraFallback = true;
+    _enhanceFantasyFlora(rasterContext, texture, onFantasyFloraReady);
+    return texture;
+}
+
+/** Replace the eight procedural sprites only after the alpha PNG is ready. */
+function _enhanceFantasyFlora(context, texture, onReady) {
+    const image = new Image();
+    image.decoding = 'async';
+    image.onload = () => {
+        const sourceWidth = image.naturalWidth / 4;
+        const sourceHeight = image.naturalHeight / 2;
+        if (!Number.isInteger(sourceWidth) || sourceHeight < 1) {
+            console.warn('Fantasy flora sheet must use a 4x2 grid. Procedural fallback kept.');
+            onReady?.(false);
+            return;
+        }
+
+        context.imageSmoothingEnabled = false;
+        for (let sprite = 0; sprite < VEGETATION_TYPES; sprite++) {
+            const sourceColumn = sprite % 4;
+            const sourceRow = Math.floor(sprite / 4);
+            const dx = sprite * VEGETATION_RASTER_TILE;
+            context.clearRect(dx, 0, VEGETATION_RASTER_TILE, VEGETATION_RASTER_TILE);
+            context.drawImage(
+                image,
+                sourceColumn * sourceWidth, sourceRow * sourceHeight,
+                sourceWidth, sourceHeight,
+                dx, 0, VEGETATION_RASTER_TILE, VEGETATION_RASTER_TILE,
+            );
+        }
+
+        texture.needsUpdate = true;
+        texture.userData.fantasyFloraReady = true;
+        texture.userData.fantasyFloraFallback = false;
+        onReady?.(true);
+    };
+    image.onerror = () => {
+        console.warn('Fantasy flora sheet unavailable. Procedural fallback kept.');
+        onReady?.(false);
+    };
+    image.src = FANTASY_FLORA_SHEET_URL;
+}
 
 // ---- Texture drawing functions ----
 
@@ -422,15 +560,48 @@ function drawDiamond(img, ox, oy, rng, brightness = 0) {
     }
 }
 
+function drawFantasyTile(img, ox, oy, rng, base, accent, pattern = 'rune') {
+    for (let py = 0; py < 16; py++) {
+        for (let px2 = 0; px2 < 16; px2++) {
+            const grain = (rng() - 0.5) * 20;
+            const seam = pattern === 'brick' && (py % 5 === 0 || (px2 + (Math.floor(py / 5) % 2) * 4) % 8 === 0);
+            const darken = seam ? -34 : 0;
+            px(img, ox + px2, oy + py,
+                cl(base[0] + grain + darken), cl(base[1] + grain + darken), cl(base[2] + grain + darken));
+        }
+    }
+
+    if (pattern === 'wood') {
+        for (let x = 2; x < 16; x += 5) {
+            for (let y = 0; y < 16; y++) px(img, ox + x, oy + y, ...accent);
+        }
+    } else if (pattern === 'crystal') {
+        for (const [x, y] of [[3, 2], [10, 4], [6, 10], [12, 12]]) {
+            px(img, ox + x, oy + y, ...accent);
+            px(img, ox + x + 1, oy + y, cl(accent[0] + 35), cl(accent[1] + 35), cl(accent[2] + 35));
+            px(img, ox + x, oy + y + 1, cl(accent[0] - 20), cl(accent[1] - 20), cl(accent[2] - 20));
+        }
+    } else {
+        const rune = [[4, 3], [5, 3], [6, 4], [6, 5], [5, 6], [4, 7], [4, 8], [5, 9], [6, 10], [6, 11]];
+        for (const [x, y] of rune) px(img, ox + x, oy + y, ...accent);
+    }
+}
+
+function drawFantasyRow(img, row, rng, rng2, base, accent, pattern) {
+    for (let col = 0; col < 5; col++) {
+        drawFantasyTile(img, TILE * col, TILE * row, col >= 3 ? rng2 : rng, base, accent, pattern);
+    }
+}
+
 // ---- Main generator ----
 
-export function createTextureAtlas() {
-    const canvas = document.createElement('canvas');
-    canvas.width = TEX_W;
-    canvas.height = TEX_H;
-    const ctx = canvas.getContext('2d');
+export function createTextureAtlas(onFantasyMaterialsReady = null) {
+    const sourceCanvas = document.createElement('canvas');
+    sourceCanvas.width = TEX_W;
+    sourceCanvas.height = TEX_H;
+    const sourceContext = sourceCanvas.getContext('2d');
 
-    const img = ctx.createImageData(TEX_W, TEX_H);
+    const img = sourceContext.createImageData(TEX_W, TEX_H);
     img.w = TEX_W;
     img.h = TEX_H;
 
@@ -508,12 +679,142 @@ export function createTextureAtlas() {
     drawDiamond(img, TILE * 3, TILE * 9, rng2, 5);  // variant
     drawDiamond(img, TILE * 4, TILE * 9, rng2, -5);
 
-    ctx.putImageData(img, 0, 0);
+    drawFantasyRow(img, 10, rng, rng2, [62, 69, 94], [75, 220, 255], 'rune');
+    drawFantasyRow(img, 11, rng, rng2, [45, 80, 155], [125, 235, 255], 'crystal');
+    drawFantasyRow(img, 12, rng, rng2, [25, 18, 39], [112, 74, 166], 'crystal');
+    drawFantasyRow(img, 13, rng, rng2, [58, 38, 60], [112, 70, 105], 'wood');
+    drawFantasyRow(img, 14, rng, rng2, [161, 176, 199], [225, 244, 255], 'rune');
+    drawFantasyRow(img, 15, rng, rng2, [173, 111, 51], [255, 216, 128], 'brick');
+
+    sourceContext.putImageData(img, 0, 0);
+
+    // Upscale the logical atlas before uploading it. Natural tiles retain
+    // their intentional crisp 16px character; raster fantasy tiles get a
+    // full 64px cell and therefore preserve far more of their painted detail.
+    const canvas = document.createElement('canvas');
+    canvas.width = TEX_W * ATLAS_SCALE;
+    canvas.height = TEX_H * ATLAS_SCALE;
+    const context = canvas.getContext('2d');
+    context.imageSmoothingEnabled = false;
+    context.drawImage(sourceCanvas, 0, 0, canvas.width, canvas.height);
 
     const texture = new THREE.CanvasTexture(canvas);
     texture.magFilter = THREE.NearestFilter;
     texture.minFilter = THREE.NearestFilter;
+    texture.anisotropy = 4;
     texture.colorSpace = THREE.SRGBColorSpace;
     texture.needsUpdate = true;
+    texture.userData.naturalMaterialsReady = false;
+    texture.userData.naturalMaterialsFallback = true;
+    texture.userData.fantasyMaterialsReady = false;
+    texture.userData.fantasyMaterialsFallback = true;
+    _enhanceNaturalMaterials(context, texture);
+    _enhanceFantasyMaterials(context, texture, onFantasyMaterialsReady);
     return texture;
+}
+
+/**
+ * Upgrade only the original terrain rows. Water, cobblestone and ore keep
+ * their procedural animation/readability, and every row remains usable if the
+ * optional raster sheet cannot be loaded.
+ */
+function _enhanceNaturalMaterials(context, texture) {
+    const image = new Image();
+    image.decoding = 'async';
+    image.onload = () => {
+        const sourceWidth = image.naturalWidth / 4;
+        const sourceHeight = image.naturalHeight / 2;
+        if (sourceWidth < 1 || sourceHeight < 1 || Math.abs(sourceWidth - sourceHeight) > 0.01) {
+            console.warn('Natural material sheet must use a square-cell 4x2 grid. Procedural fallback kept.');
+            return;
+        }
+
+        context.imageSmoothingEnabled = true;
+        context.imageSmoothingQuality = 'high';
+        NATURAL_MATERIAL_ROWS.forEach(({ atlasRow, faces }) => {
+            for (let atlasColumn = 0; atlasColumn < 5; atlasColumn++) {
+                const faceIndex = atlasColumn === 3 ? 0 : atlasColumn === 4 ? 1 : atlasColumn;
+                const sheetIndex = faces[faceIndex];
+                const sourceColumn = sheetIndex % 4;
+                const sourceRow = Math.floor(sheetIndex / 4);
+                const dx = atlasColumn * RASTER_TILE;
+                const dy = atlasRow * RASTER_TILE;
+                const flipX = atlasColumn >= 3;
+                const flipY = atlasColumn === 4;
+
+                context.clearRect(dx, dy, RASTER_TILE, RASTER_TILE);
+                context.save();
+                context.translate(dx + (flipX ? RASTER_TILE : 0), dy + (flipY ? RASTER_TILE : 0));
+                context.scale(flipX ? -1 : 1, flipY ? -1 : 1);
+                context.drawImage(
+                    image,
+                    sourceColumn * sourceWidth, sourceRow * sourceHeight,
+                    sourceWidth, sourceHeight,
+                    0, 0, RASTER_TILE, RASTER_TILE,
+                );
+                context.restore();
+            }
+        });
+        context.imageSmoothingEnabled = false;
+
+        texture.needsUpdate = true;
+        texture.userData.naturalMaterialsReady = true;
+        texture.userData.naturalMaterialsFallback = false;
+    };
+    image.onerror = () => {
+        console.warn('Natural material sheet unavailable. Procedural fallback kept.');
+    };
+    image.src = NATURAL_MATERIAL_SHEET_URL;
+}
+
+/**
+ * Overlay the generated 3x2 material sheet into block rows 10-15.
+ * If the image cannot be loaded, the already-painted procedural rows remain
+ * untouched, so textured rendering never depends on the external asset.
+ */
+function _enhanceFantasyMaterials(context, texture, onReady) {
+    const image = new Image();
+    image.decoding = 'async';
+    image.onload = () => {
+        const sourceWidth = image.naturalWidth / 3;
+        const sourceHeight = image.naturalHeight / 2;
+        if (!Number.isInteger(sourceWidth) || !Number.isInteger(sourceHeight)) {
+            console.warn('Fantasy material sheet must use an exact 3x2 grid. Procedural fallback kept.');
+            onReady?.(false);
+            return;
+        }
+
+        context.imageSmoothingEnabled = false;
+        FANTASY_MATERIAL_ROWS.forEach((atlasRow, materialIndex) => {
+            const sourceColumn = materialIndex % 3;
+            const sourceRow = Math.floor(materialIndex / 3);
+            const sx = sourceColumn * sourceWidth;
+            const sy = sourceRow * sourceHeight;
+
+            for (let atlasColumn = 0; atlasColumn < 5; atlasColumn++) {
+                const dx = atlasColumn * RASTER_TILE;
+                const dy = atlasRow * RASTER_TILE;
+                const flipX = atlasColumn === 3 || atlasColumn === 4;
+                const flipY = atlasColumn === 2 || atlasColumn === 4;
+                context.save();
+                context.translate(dx + (flipX ? RASTER_TILE : 0), dy + (flipY ? RASTER_TILE : 0));
+                context.scale(flipX ? -1 : 1, flipY ? -1 : 1);
+                context.drawImage(
+                    image, sx, sy, sourceWidth, sourceHeight,
+                    0, 0, RASTER_TILE, RASTER_TILE,
+                );
+                context.restore();
+            }
+        });
+
+        texture.needsUpdate = true;
+        texture.userData.fantasyMaterialsReady = true;
+        texture.userData.fantasyMaterialsFallback = false;
+        onReady?.(true);
+    };
+    image.onerror = () => {
+        console.warn('Fantasy material sheet unavailable. Procedural fallback kept.');
+        onReady?.(false);
+    };
+    image.src = FANTASY_MATERIAL_SHEET_URL;
 }

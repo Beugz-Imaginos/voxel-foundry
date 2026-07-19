@@ -5,6 +5,7 @@ import math
 import random
 import time
 import logging
+from server.build_library import architectural_brief, create_build_design
 from server.config import (
     BOT_ENABLED, BOT_NAME, BOT_ID,
     BOT_TICK_RATE, BOT_THINK_INTERVAL, BOT_CHAT_RESPONSE_DELAY,
@@ -336,7 +337,7 @@ class BotCompanion:
                     bx, bz = target
                 else:
                     bx, bz = int(self.player.x), int(self.player.z)
-            by = self.world.find_spawn_y(bx, bz) - 1
+            by = self.world.find_build_y(bx, bz)
             logger.info(f"Build request: structure='{action.structure_name}' at ({bx}, {by}, {bz})")
             success = self.builder.start_build(
                 action.structure_name,
@@ -373,7 +374,7 @@ class BotCompanion:
                     bx, bz = target
                 else:
                     bx, bz = int(self.player.x), int(self.player.z)
-            by = self.world.find_spawn_y(bx, bz) - 1
+            by = self.world.find_build_y(bx, bz)
 
             logger.info(f"Creative build request: '{action.description}' at ({bx}, {by}, {bz})")
             await self._broadcast_chat(
@@ -434,13 +435,13 @@ class BotCompanion:
     async def _creative_build_background(self, description, bx, by, bz):
         """Generate creative blocks via LLM in background, then start the build."""
         try:
-            blocks = await self.brain.generate_creative_blocks(description)
+            biome = self.world.get_biome(bx, bz)
+            blocks = await self.brain.generate_creative_blocks(architectural_brief(description, biome))
+            display_description = description
             if not blocks:
-                await self._broadcast_chat(
-                    f"Hmm, je n'arrive pas a imaginer {description}... Desolee !",
-                    with_voice=False,
-                )
-                return
+                design = create_build_design(description, biome)
+                blocks = design.blocks
+                display_description = design.title
 
             # Check bot is still alive before starting
             if getattr(self.player, 'is_dead', False):
@@ -450,17 +451,17 @@ class BotCompanion:
             if self.builder.is_building():
                 return
 
-            success = self.builder.start_creative_build(blocks, bx, by, bz, description)
+            success = self.builder.start_creative_build(blocks, bx, by, bz, display_description)
             if success:
-                self.memory.current_task = f"Construction creative: {description}"
+                self.memory.current_task = f"Construction creative: {display_description}"
                 await self._broadcast_chat(
-                    f"C'est parti ! Je construis {description} ({len(blocks)} blocs) !",
+                    f"C'est parti ! Je construis {display_description} ({len(blocks)} blocs) !",
                     with_voice=False,
                 )
-                await self._broadcast_status("build", f"Construction: {description}")
+                await self._broadcast_status("build", f"Construction: {display_description}")
             else:
                 await self._broadcast_chat(
-                    f"La generation de {description} a echoue...",
+                    f"La generation de {display_description} a echoue...",
                     with_voice=False,
                 )
         except Exception as e:

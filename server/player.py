@@ -1,7 +1,9 @@
 """Player: represents a connected player."""
 
 import math
-from server.config import CHUNK_WIDTH, CHUNK_DEPTH, PLAYER_MAX_HP
+import time
+from collections import defaultdict, deque
+from server.config import CHUNK_WIDTH, CHUNK_DEPTH, PLAYER_MAX_HP, VIEW_RADIUS
 
 
 class Player:
@@ -16,6 +18,11 @@ class Player:
         self.yaw = 0.0
         self.pitch = 0.0
         self.loaded_chunks = set()  # (cx, cz) tuples
+        self.streaming_task = None
+        self.view_radius = VIEW_RADIUS
+        self.rate_windows = defaultdict(deque)
+        self.last_move_at = time.monotonic()
+        self.last_move_pos = (self.x, self.y, self.z)
 
         # HP system
         self.hp = PLAYER_MAX_HP
@@ -35,6 +42,21 @@ class Player:
         self.vx = 0.0
         self.vy = 0.0
         self.vz = 0.0
+
+        # Session exploration progression. A site is rewarded once per chunk,
+        # regardless of how many rune blocks make up its structure.
+        self.relic_fragments = 0
+        self.discovered_relic_sites = set()
+        self.last_relic_pulse_at = -1000.0
+        # Five optional biome secrets. They are session progression, isolated
+        # per player so a four-player expedition cannot consume another
+        # explorer's discovery.
+        self.awakened_secrets = set()
+        self.secret_echoes = 0
+        # Cooperative, session-scoped encounters. A shared event rewards each
+        # nearby explorer once when the group resolves it.
+        self.world_echoes = 0
+        self.resolved_world_events = set()
 
     def get_chunk_pos(self):
         """Return chunk coordinates the player is standing in."""

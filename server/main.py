@@ -7,13 +7,20 @@ import shutil
 import subprocess
 import aiohttp
 from aiohttp import web
-from server.config import HOST, PORT, WORLD_SEED, BOT_ENABLED, OLLAMA_URL, OLLAMA_MODEL, DAY_NIGHT_CYCLE, AI_PROVIDER, OPENAI_MODEL
+from server.config import (
+    HOST, PORT, WORLD_SEED, BOT_ENABLED, OLLAMA_URL, OLLAMA_MODEL,
+    DAY_NIGHT_CYCLE, AI_PROVIDER, OPENAI_MODEL, WORLD_DB_PATH,
+    SAVE_INTERVAL, BACKUP_INTERVAL, PROTOCOL_VERSION, MAX_PLAYERS,
+)
 from server.world import World
+from server.storage import WorldStorage
 from server import network
 from server.bot import BotCompanion
+from server.build_queue import BuildQueue
 from server.projectile import ProjectileManager
 from server.water import WaterSimulator
 from server.creature import CreatureManager
+from server.world_events import WorldEventManager
 from server.portal import PortalManager
 
 logging.basicConfig(
@@ -143,6 +150,8 @@ async def portal_tick(portal_mgr, dt):
             player.prev_x = player.x
             player.prev_y = player.y
             player.prev_z = player.z
+            player.last_move_pos = (player.x, player.y, player.z)
+            player.last_move_at = asyncio.get_running_loop().time()
             continue
 
         prev_pos = (player.prev_x, player.prev_y, player.prev_z)
@@ -188,7 +197,11 @@ async def portal_tick(portal_mgr, dt):
                 "pitch": player.pitch,
             }, exclude=player.id)
             # Load chunks around new position in background (non-blocking)
-            asyncio.create_task(network.send_chunks_around_player(player))
+            if player.streaming_task and not player.streaming_task.done():
+                player.streaming_task.cancel()
+            player.streaming_task = asyncio.create_task(
+                network.send_chunks_around_player(player)
+            )
             continue
 
         player.prev_x = player.x
@@ -263,7 +276,10 @@ def create_app():
     app = web.Application()
 
     # Initialize world
-    network.world = World(WORLD_SEED)
+    storage = WorldStorage(WORLD_DB_PATH)
+    network.storage = storage
+    network.world = World(WORLD_SEED, storage=storage)
+    app["storage"] = storage
 
     # Initialize projectile manager
     proj_mgr = ProjectileManager(network.world, network)
@@ -277,6 +293,10 @@ def create_app():
     creature_mgr = CreatureManager(network.world, network)
     network.creature_manager = creature_mgr
 
+    # Rare biome encounters run independently at 1 Hz and never mutate terrain.
+    world_event_mgr = WorldEventManager(network.world, network)
+    network.world_event_manager = world_event_mgr
+
     # Initialize portal manager
     portal_mgr = PortalManager(network.world, network)
     network.portal_manager = portal_mgr
@@ -286,12 +306,18 @@ def create_app():
     if BOT_ENABLED:
         bot = BotCompanion(network.world, network)
         network.bot_companion = bot
+    build_queue = BuildQueue(network.world, storage, network, bot)
+    network.build_queue = build_queue
 
     projectile_task = None
     time_task = None
     water_task = None
     creature_task = None
+    world_event_task = None
     portal_task = None
+    storage_task = None
+    backup_task = None
+    pid_path = os.path.join(storage.data_dir, "server.pid")
 
     async def projectile_loop():
         """Server-side projectile simulation at 20 Hz."""
@@ -350,6 +376,18 @@ def create_app():
                 logger.error(f"Creature loop error: {e}", exc_info=True)
                 await asyncio.sleep(1.0)
 
+    async def world_event_loop():
+        """Rare cooperative encounters need only a one-second cadence."""
+        while True:
+            try:
+                await world_event_mgr.tick()
+                await asyncio.sleep(1.0)
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error("World event loop error: %s", e, exc_info=True)
+                await asyncio.sleep(2.0)
+
     async def portal_loop():
         """Portal teleportation detection at 20 Hz."""
         dt = 0.05
@@ -363,33 +401,85 @@ def create_app():
                 logger.error(f"Portal loop error: {e}", exc_info=True)
                 await asyncio.sleep(1.0)
 
+    async def storage_loop():
+        while True:
+            try:
+                await asyncio.sleep(SAVE_INTERVAL)
+                saved = network.world.flush_dirty()
+                pinned = set()
+                for player in network.players.values():
+                    pinned.update(getattr(player, "loaded_chunks", set()))
+                evicted = network.world.evict_unpinned(pinned)
+                if saved or evicted:
+                    logger.info("World maintenance: saved=%s evicted=%s loaded=%s",
+                                saved, evicted, len(network.world.chunks))
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error("Storage loop error: %s", e, exc_info=True)
+                await asyncio.sleep(1.0)
+
+    async def backup_loop():
+        while True:
+            try:
+                await asyncio.sleep(BACKUP_INTERVAL)
+                network.world.flush_dirty()
+                target = storage.snapshot("auto")
+                logger.info("World snapshot created: %s", target)
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error("Backup loop error: %s", e, exc_info=True)
+                await asyncio.sleep(5.0)
+
     async def on_startup(app_):
-        nonlocal projectile_task, time_task, water_task, creature_task
+        nonlocal projectile_task, time_task, water_task, creature_task, world_event_task
+        nonlocal portal_task, storage_task, backup_task
+        with open(pid_path, "w", encoding="ascii") as pid_file:
+            pid_file.write(str(os.getpid()))
         if BOT_ENABLED and AI_PROVIDER == "ollama":
             await _ensure_ollama_running()
         if bot:
             await bot.start()
+        await build_queue.start()
         projectile_task = asyncio.create_task(projectile_loop())
         water_task = asyncio.create_task(water_loop())
         creature_task = asyncio.create_task(creature_loop())
+        world_event_task = asyncio.create_task(world_event_loop())
         portal_task = asyncio.create_task(portal_loop())
+        storage_task = asyncio.create_task(storage_loop())
+        backup_task = asyncio.create_task(backup_loop())
         if DAY_NIGHT_CYCLE:
             time_task = asyncio.create_task(time_loop())
 
     async def on_shutdown(app_):
-        nonlocal projectile_task, time_task, water_task, creature_task
+        nonlocal projectile_task, time_task, water_task, creature_task, world_event_task
+        nonlocal portal_task, storage_task, backup_task
         if bot:
             await bot.stop()
+        await build_queue.stop()
         if projectile_task:
             projectile_task.cancel()
         if water_task:
             water_task.cancel()
         if creature_task:
             creature_task.cancel()
+        if world_event_task:
+            world_event_task.cancel()
         if portal_task:
             portal_task.cancel()
         if time_task:
             time_task.cancel()
+        if storage_task:
+            storage_task.cancel()
+        if backup_task:
+            backup_task.cancel()
+        network.world.flush_dirty()
+        storage.close()
+        try:
+            os.remove(pid_path)
+        except FileNotFoundError:
+            pass
         # Clean up Ollama process if we started it
         if _ollama_process and _ollama_process.poll() is None:
             logger.info("Stopping Ollama server...")
@@ -422,6 +512,19 @@ def create_app():
         # Fallback: return default model
         return web.json_response({"models": [OLLAMA_MODEL]})
 
+    async def health_handler(request):
+        return web.json_response({
+            "status": "ok",
+            "protocol_version": PROTOCOL_VERSION,
+            "players": sum(1 for p in network.players.values()
+                           if not getattr(p, "is_bot", False)),
+            "max_players": MAX_PLAYERS,
+            "loaded_chunks": len(network.world.chunks),
+            "seed": network.world.seed,
+            "world_time": round(network.world.world_time, 4),
+            "day_duration": network.world.day_duration,
+        })
+
     # Disable browser cache for dev (so JS/CSS changes apply immediately)
     @web.middleware
     async def no_cache_middleware(request, handler):
@@ -433,6 +536,7 @@ def create_app():
     # Routes
     app.router.add_get("/ws", network.websocket_handler)
     app.router.add_get("/api/models", models_handler)
+    app.router.add_get("/health", health_handler)
     app.router.add_get("/", index_handler)
     app.router.add_static("/", client_dir)
 

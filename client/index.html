@@ -1,72 +1,197 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="fr">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#060c1c">
     <title>Voxel Foundry</title>
+    <link rel="preload" as="image" href="/assets/fantasy-materials-sheet.png">
+    <link rel="preload" as="image" href="/assets/fantasy-flora-sheet.png">
+    <link rel="preload" as="image" href="/assets/natural-materials-sheet-v2.png">
     <link rel="stylesheet" href="/css/style.css">
 </head>
 <body>
-    <!-- HUD -->
     <div id="vignette"></div>
-    <div id="crosshair"></div>
-    <div id="coordinates"></div>
-    <div id="fly-indicator"></div>
-    <div id="mode-indicator"></div>
-    <div id="player-list"></div>
 
-    <!-- Health bar -->
-    <div id="health-bar">
-        <div id="health-bar-inner"></div>
-        <span id="health-text">100</span>
-    </div>
+    <main id="game-hud" aria-label="Interface de jeu">
+        <div id="crosshair" aria-hidden="true"></div>
+        <div id="interaction-prompt" class="hud-panel" hidden><kbd>E</kbd><span>Examiner</span></div>
 
-    <!-- Kill counter -->
-    <div id="kill-counter">&#x1F407; 0</div>
+        <section id="hud-top-left" class="hud-panel hud-compact">
+            <div id="coordinates"></div>
+            <div id="mode-indicator"></div>
+            <div id="fly-indicator"></div>
+            <div id="weather-indicator">Ciel clair</div>
+            <div id="biome-indicator">Prairies d&rsquo;Aube</div>
+            <div id="resonance-status" hidden></div>
+            <div id="pulse-status" hidden></div>
+        </section>
 
-    <!-- Bot rabbit kill counter (visible to all) -->
-    <div id="bot-kill-counter" title="Lapins tués par le bot">&#x1F916;&#x1F407; 0</div>
+        <section id="hud-top-right">
+            <div id="player-list" class="hud-panel"></div>
+            <div id="counter-stack" class="hud-panel hud-compact">
+                <div id="kill-counter" title="Créatures éliminées"><span>Créatures</span><strong>0</strong></div>
+                <div id="bot-kill-counter" title="Lapins éliminés par le compagnon"><span>Compagnon</span><strong>0</strong></div>
+                <div id="diamond-counter" title="Cristaux collectés"><span>Cristaux</span><strong>0</strong></div>
+                <div id="relic-counter" title="Sites arcaniques découverts"><span>Vestiges</span><strong>0</strong></div>
+                <div id="secret-counter" title="Secrets de biome éveillés"><span>Secrets</span><strong>0/5</strong></div>
+                <div id="world-echo-counter" title="Phénomènes fugitifs résolus"><span>Échos sauvages</span><strong>0</strong></div>
+            </div>
+            <div id="audio-controls">
+                <button id="voice-toggle" class="icon-button" title="Voix du compagnon" aria-label="Activer ou désactiver la voix du compagnon">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h4l5 4V6L8 10H4Zm12.5-2.5a6 6 0 0 1 0 9M15 10a3 3 0 0 1 0 4"/></svg>
+                </button>
+                <button id="mic-toggle" class="icon-button" title="Reconnaissance vocale" aria-label="Activer ou désactiver le micro">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Zm-7 9a7 7 0 0 0 14 0M12 19v3M8 22h8"/></svg>
+                </button>
+            </div>
+        </section>
 
-    <!-- Diamond counter (per player) -->
-    <div id="diamond-counter" title="Diamants collectés">&#x1F48E; 0</div>
+        <aside id="bot-queue-panel" class="hud-panel" aria-live="polite">
+            <header>
+                <span class="crystal-mark" aria-hidden="true"></span>
+                <div><strong>Compagnon mondial</strong><small id="bot-queue-state">Disponible</small></div>
+            </header>
+            <div id="bot-queue-empty">Décrivez une construction dans le chat avec <kbd>/build</kbd>.</div>
+            <div id="bot-active-job" hidden>
+                <small>Construction</small>
+                <strong id="bot-active-title">Projet magique</strong>
+                <div class="progress-track"><span id="bot-active-progress"></span></div>
+                <span id="bot-active-detail">Préparation de l’aperçu…</span>
+            </div>
+            <div id="bot-queued-job" hidden>
+                <small>En attente</small>
+                <span id="bot-queued-title"></span>
+            </div>
+        </aside>
 
-    <!-- Voice toggle button -->
-    <button id="voice-toggle" title="Activer/désactiver la voix du bot">&#x1F50A;</button>
+        <div id="discovery-banner" class="hud-panel" aria-live="polite" hidden>
+            <span class="discovery-sigil" aria-hidden="true"></span>
+            <div><small>Lieu découvert</small><strong>Vestige ancien</strong><span>La forge se souvient de cet endroit.</span></div>
+        </div>
 
-    <!-- Mic toggle button (voice recognition) -->
-    <button id="mic-toggle" title="Activer/désactiver le micro (reconnaissance vocale)">&#x1F3A4;</button>
+        <div id="build-preview-controls" class="hud-panel" role="dialog" aria-label="Décision de construction" hidden>
+            <div class="preview-project">
+                <span class="preview-project-sigil" aria-hidden="true"></span>
+                <span><small id="preview-project-context">Projection arcanique</small><strong id="preview-project-label">Projet prêt à matérialiser</strong></span>
+            </div>
+            <div class="preview-actions">
+                <button id="preview-confirm" class="preview-confirm">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+                    <span>Confirmer</span>
+                </button>
+                <button id="preview-revise" aria-expanded="false">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4l11-11-4-4L4 16v4Zm9-13 4 4"/></svg>
+                    <span id="preview-revise-label">Modifier</span>
+                </button>
+                <button id="preview-cancel" class="danger">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg>
+                    <span>Annuler</span>
+                </button>
+            </div>
+            <div id="preview-revision-row" hidden>
+                <input id="preview-revision-input" type="text" maxlength="240" aria-label="Modification" placeholder="Ex. plus haute, toit violet…">
+                <span>Entrée pour envoyer</span>
+            </div>
+        </div>
 
-    <div id="block-selector"></div>
-    <div id="block-name"></div>
+        <div id="health-bar" aria-label="Santé">
+            <div id="health-bar-inner"></div>
+            <span id="health-text">100</span>
+        </div>
+        <div id="block-selector"></div>
+        <div id="block-name"></div>
 
-    <div id="chat-container">
-        <div id="chat-messages"></div>
-        <input id="chat-input" type="text" placeholder="Appuyez sur T pour chatter..." maxlength="200">
-    </div>
+        <section id="chat-container" aria-label="Chat">
+            <div id="chat-messages" aria-live="polite"></div>
+            <input id="chat-input" type="text" placeholder="Appuyez sur T pour chatter…" maxlength="300" autocomplete="off">
+        </section>
+        <div id="bot-status"></div>
+    </main>
 
-    <div id="bot-status"></div>
-
-    <!-- Damage vignette (flash red when hit) -->
     <div id="damage-vignette"></div>
-
-    <!-- Death screen -->
-    <div id="death-screen">
-        <div id="death-content">
-            <h2>MORT</h2>
+    <div id="death-screen" role="dialog" aria-modal="true">
+        <div id="death-content" class="rune-panel">
+            <h2>Vous êtes tombé</h2>
             <p id="death-message"></p>
-            <p id="respawn-timer"></p>
+            <p id="respawn-timer">La forge vous rappelle…</p>
         </div>
     </div>
 
-    <!-- Loading / Join screen -->
-    <div id="loading-screen">
-        <div id="loading-content">
-            <h1>Voxel Foundry</h1>
-            <p>Un jeu de construction multijoueur</p>
-            <input id="name-input" type="text" placeholder="Votre pseudo" maxlength="16" autofocus>
+    <div id="tutorial-panel" class="hud-panel" hidden>
+        <button id="tutorial-close" aria-label="Fermer le guide">×</button>
+        <h2>Premiers pas</h2>
+        <ul>
+            <li><kbd>ZQSD</kbd> Explorer</li>
+            <li><kbd>Clic</kbd> Casser ou poser</li>
+            <li><kbd>E</kbd> Examiner les vestiges</li>
+            <li><kbd>R</kbd> Lancer une impulsion arcanique</li>
+            <li><kbd>Tab</kbd> Ouvrir les portails</li>
+            <li><kbd>T</kbd> Parler et demander <code>/build</code></li>
+        </ul>
+    </div>
 
-            <button id="join-btn">Rejoindre</button>
-        </div>
+    <div id="pause-screen" hidden>
+        <section class="rune-panel pause-panel">
+            <h2>La forge est en pause</h2>
+            <button id="resume-btn" class="primary-button">Reprendre</button>
+            <label>Sensibilité <input id="sensitivity-setting" type="range" min="0.5" max="2" value="1" step="0.1"></label>
+            <label>Champ de vision <input id="fov-setting" type="range" min="60" max="90" value="70" step="1"></label>
+            <label>Qualité visuelle
+                <select id="quality-setting">
+                    <option value="adaptive">Adaptative</option>
+                    <option value="eco">Économie</option>
+                    <option value="balanced">Équilibrée</option>
+                    <option value="epic">Épique</option>
+                </select>
+            </label>
+            <output id="quality-summary" aria-live="polite"></output>
+            <label>Volume <input id="volume-setting" type="range" min="0" max="1" value="0.7" step="0.05"></label>
+            <label class="check-setting"><input id="reduced-motion-setting" type="checkbox"> Réduire les mouvements</label>
+        </section>
+    </div>
+
+    <div id="connection-overlay" hidden>
+        <section class="rune-panel connection-panel">
+            <h2>Connexion interrompue</h2>
+            <p>Le monde est toujours sauvegardé. Rechargez la page pour rejoindre vos amis.</p>
+            <button id="reload-btn" class="primary-button">Recharger</button>
+        </section>
+    </div>
+
+    <div id="loading-screen" data-state="join">
+        <div class="menu-background" aria-hidden="true"></div>
+        <section id="loading-content" class="rune-panel">
+            <div class="brand-crystal" aria-hidden="true"><span></span><span></span><span></span></div>
+            <h1>Voxel <span>Foundry</span></h1>
+            <p class="tagline">Façonnez un monde magique, ensemble.</p>
+
+            <form id="join-form">
+                <label for="name-input">Pseudo</label>
+                <input id="name-input" type="text" placeholder="Entrez votre pseudo" maxlength="16" autocomplete="nickname" autofocus>
+                <label for="access-code-input">Code d’accès</label>
+                <input id="access-code-input" type="password" placeholder="Entrez le code d’accès" maxlength="64" autocomplete="off">
+                <p id="join-error" role="alert"></p>
+                <button id="join-btn" class="primary-button" type="submit">Entrer dans la forge</button>
+            </form>
+
+            <div id="server-status"><span class="status-dot"></span><span>Vérification du monde…</span></div>
+            <div class="menu-utilities">
+                <button id="menu-sound" type="button">Son activé</button>
+                <button id="menu-accessibility" type="button">Mouvements normaux</button>
+            </div>
+
+            <div id="loading-progress" hidden>
+                <div class="loading-steps" aria-label="Progression du chargement">
+                    <span data-step="connection">Connexion</span>
+                    <span data-step="world">Monde</span>
+                    <span data-step="render">Rendu</span>
+                </div>
+                <div class="progress-track"><span id="loading-progress-bar"></span></div>
+                <p id="loading-detail">Ouverture du passage…</p>
+            </div>
+            <button id="ready-btn" class="primary-button" type="button" hidden>Cliquez pour jouer</button>
+        </section>
     </div>
 
     <script type="importmap">
